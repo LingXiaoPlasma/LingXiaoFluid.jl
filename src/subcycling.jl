@@ -1,0 +1,233 @@
+# Berger-Oliger Level Subcycling with YAFluxRegister Refluxing (matching FLX Subcycling.cpp)
+
+"""
+    advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt::Float64)
+
+Recursively advance level `lev` from `time` to `time + dt` and subcycle finer levels
+by their refinement ratio with conservative `YAFluxRegister` refluxing and averaging down.
+"""
+function advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt::Float64) where {Eq}
+    nlev = n_levels(solver.grid)
+    nv = nvar(Eq)
+    nf = nflux(Eq)
+    dx = AMReX.cell_size(solver.grid, lev)
+
+    # Save old state & timestamps on this level
+    AMReX.copy_from!(solver.state_old[lev + 1], solver.state_new[lev + 1], 0, 0, nv, 0)
+    solver.time_old[lev + 1] = time
+
+    # Reset flux register between lev and lev+1 (if finer level exists)
+    if lev + 1 < nlev
+        AMReX.reset!(solver.flux_regs[lev + 1])
+    end
+
+    n_stage = solver.solver_cfg.n_stage
+    is_half = solver.solver_cfg.is_half_step
+    is_ta = solver.solver_cfg.is_time_accurate
+
+    # Stage weights for flux register accumulation
+    for i_stage in 1:n_stage
+        stage = StageInfo(i_stage, n_stage, is_half, is_ta)
+        t_stage = time
+        if is_half && n_stage == 2 && i_stage == 2
+            t_stage = time + 0.5 * dt
+        elseif !is_half && i_stage == 2
+            t_stage = time + dt
+        elseif !is_half && n_stage == 3 && i_stage == 3
+            t_stage = time + 0.5 * dt
+        end
+        dt_stage = (is_half && n_stage == 2 && i_stage == 1) ? (0.5 * dt) : dt
+
+        fill_ghost_cells_subcycled!(solver, lev, t_stage)
+        compute_fluxes_level!(solver, lev)
+        update_cells_level!(solver, lev, dt_stage, stage)
+
+        # Accumulate fluxes into YAFluxRegister with stage time weights
+        w_flx = _flux_stage_weight(stage, dt)
+        if w_flx > 0.0
+            flx_tuple = solver.fluxes[lev + 1]
+            if lev + 1 < nlev
+                fr_fine = solver.flux_regs[lev + 1]
+                mfi = AMReX.JlMFIter(solver.state_new[lev + 1], false)
+                try
+                    while AMReX.is_valid(mfi)
+                        AMReX.crse_add!(fr_fine, mfi, flx_tuple, dx, w_flx; srccomp = 0, destcomp = 0, numcomp = nf)
+                        AMReX.next!(mfi)
+                    end
+                finally
+                    AMReX.close!(mfi)
+                end
+            end
+            if lev > 0
+                fr_crse = solver.flux_regs[lev]
+                mfi = AMReX.JlMFIter(solver.state_new[lev + 1], false)
+                try
+                    while AMReX.is_valid(mfi)
+                        AMReX.fine_add!(fr_crse, mfi, flx_tuple, dx, w_flx; srccomp = 0, destcomp = 0, numcomp = nf)
+                        AMReX.next!(mfi)
+                    end
+                finally
+                    AMReX.close!(mfi)
+                end
+            end
+        end
+    end
+
+    solver.time_new[lev + 1] = time + dt
+
+    # Recursively advance finer level lev+1
+    if lev + 1 < nlev
+        rr = AMReX.ref_ratio_tuple(solver.grid, lev)
+        n_sub = max(Int(rr[1]), Int(rr[2]), Int(rr[3]))
+        dt_fine = dt / n_sub
+        for s in 0:(n_sub - 1)
+            advance_subcycled!(solver, lev + 1, time + s * dt_fine, dt_fine)
+        end
+
+        # Conservative refluxing onto level `lev`
+        _reflux_level!(solver, lev)
+
+        # Average down fine level onto covered coarse cells
+        AMReX.average_down!(
+            solver.state_new[lev + 2], solver.state_new[lev + 1],
+            AMReX.geometry(solver.grid, lev + 1), AMReX.geometry(solver.grid, lev),
+            Int32(0), Int32(nv), Int32(rr[1]), Int32(rr[2]), Int32(rr[3]),
+        )
+    end
+    return nothing
+end
+
+@inline function _flux_stage_weight(stage::StageInfo, dt::Float64)::Float64
+    if stage.is_half_step
+        return stage.i_stage == stage.n_stage ? dt : 0.0
+    elseif stage.n_stage == 2
+        return 0.5 * dt
+    elseif stage.n_stage == 3
+        stage.i_stage == 1 && return (1.0 / 6.0) * dt
+        stage.i_stage == 2 && return (1.0 / 6.0) * dt
+        return (2.0 / 3.0) * dt
+    end
+    return dt
+end
+
+function fill_ghost_cells_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64) where {Eq}
+    mf = solver.state_new[lev + 1]
+    geom = AMReX.geometry(solver.grid, lev)
+    if lev == 0
+        AMReX.fill_boundary!(mf, geom)
+    else
+        # Time-interpolated coarse state when coarse level has already advanced to time_new > time_old
+        t_old = solver.time_old[lev]
+        t_new = solver.time_new[lev]
+        c_geom = AMReX.geometry(solver.grid, lev - 1)
+        rr = AMReX.ref_ratio_tuple(solver.grid, lev - 1)
+        nv = nvar(Eq)
+        if t_new > t_old + 1.0e-15 && abs(time - t_new) > 1.0e-14
+            alpha = clamp((time - t_old) / (t_new - t_old), 0.0, 1.0)
+            c_tmp = allocate_cell_mf(solver.grid, lev - 1, nv, solver.grid.config.n_ghost)
+            AMReX.lincomb!(c_tmp, 1.0 - alpha, solver.state_old[lev], 0, alpha, solver.state_new[lev], 0, 0, nv, solver.grid.config.n_ghost)
+            AMReX.fill_patch_two_levels!(
+                mf, time, c_tmp, mf,
+                0, 0, nv,
+                c_geom, geom, rr,
+                solver.amr_cfg.interp_type,
+            )
+        else
+            AMReX.fill_patch_two_levels!(
+                mf, time, solver.state_new[lev], mf,
+                0, 0, nv,
+                c_geom, geom, rr,
+                solver.amr_cfg.interp_type,
+            )
+        end
+        AMReX.fill_boundary!(mf, geom)
+    end
+    apply_outer_bc!(mf, solver.grid, lev, solver.bc_cfg, solver.phys; time = time, vary_fn = solver.vary_bc_fn)
+    apply_body_bc!(mf, solver.grid, lev, solver.phys)
+    return nothing
+end
+
+function _reflux_level!(solver::FluidSolver{ScalarEq}, lev::Int)
+    AMReX.reflux!(solver.flux_regs[lev + 1], solver.state_new[lev + 1]; srccomp = 0, destcomp = 0, numcomp = 1)
+    return nothing
+end
+
+function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: AbstractSingleFluidMhd}
+    # Convert P -> E in a temporary conservative MultiFab, reflux all conservative variables + E,
+    # then convert E -> P back into state_new[lev+1].
+    nv = nvar(Eq)
+    nf = nflux(Eq)
+    phys = solver.phys
+    st_mf = solver.state_new[lev + 1]
+    cons_mf = allocate_cell_mf(solver.grid, lev, nf, 0)
+
+    # Pack conservative state (with Energy at slot `iEnergy(Eq)`)
+    mfi = AMReX.JlMFIter(st_mf, false)
+    try
+        while AMReX.is_valid(mfi)
+            vbx = AMReX.valid_box(mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            u_arr = AMReX.array4(st_mf, mfi)
+            c_arr = AMReX.array4(cons_mf, mfi)
+            @inbounds for k in rz, j in ry, i in rx
+                for n in 1:nv
+                    c_arr[i, j, k, n] = u_arr[i, j, k, n]
+                end
+                rho = max(1.0e-30, u_arr[i, j, k, iRho(Eq)])
+                mx = u_arr[i, j, k, iRhoUx(Eq)]; my = u_arr[i, j, k, iRhoUy(Eq)]; mz = u_arr[i, j, k, iRhoUz(Eq)]
+                bx = u_arr[i, j, k, iBx(Eq)]; by = u_arr[i, j, k, iBy(Eq)]; bz = u_arr[i, j, k, iBz(Eq)]
+                e = phys.inv_gamma_m1 * u_arr[i, j, k, iP(Eq)] +
+                    0.5 * (mx * mx + my * my + mz * mz) / rho +
+                    0.5 * (bx * bx + by * by + bz * bz)
+                if use_pe(Eq) && phys.use_electron_energy
+                    e += phys.inv_gamma_e_m1 * u_arr[i, j, k, iPe(Eq)]
+                end
+                c_arr[i, j, k, iEnergy(Eq)] = e
+            end
+            AMReX.next!(mfi)
+        end
+    finally
+        AMReX.close!(mfi)
+    end
+
+    AMReX.reflux!(solver.flux_regs[lev + 1], cons_mf; srccomp = 0, destcomp = 0, numcomp = nf)
+
+    # Unpack conservative state back to pressure representation
+    mfi = AMReX.JlMFIter(st_mf, false)
+    try
+        while AMReX.is_valid(mfi)
+            vbx = AMReX.valid_box(mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            u_arr = AMReX.array4(st_mf, mfi)
+            c_arr = AMReX.array4(cons_mf, mfi)
+            @inbounds for k in rz, j in ry, i in rx
+                for n in 1:nv
+                    n == iP(Eq) && continue
+                    u_arr[i, j, k, n] = c_arr[i, j, k, n]
+                end
+                if phys.use_non_conservative
+                    u_arr[i, j, k, iP(Eq)] = c_arr[i, j, k, iP(Eq)]
+                else
+                    rho = max(1.0e-30, c_arr[i, j, k, iRho(Eq)])
+                    mx = c_arr[i, j, k, iRhoUx(Eq)]; my = c_arr[i, j, k, iRhoUy(Eq)]; mz = c_arr[i, j, k, iRhoUz(Eq)]
+                    bx = c_arr[i, j, k, iBx(Eq)]; by = c_arr[i, j, k, iBy(Eq)]; bz = c_arr[i, j, k, iBz(Eq)]
+                    e_int = c_arr[i, j, k, iEnergy(Eq)] -
+                            0.5 * (mx * mx + my * my + mz * mz) / rho -
+                            0.5 * (bx * bx + by * by + bz * bz)
+                    if use_pe(Eq) && phys.use_electron_energy
+                        e_int -= phys.inv_gamma_e_m1 * c_arr[i, j, k, iPe(Eq)]
+                    end
+                    p_new = phys.gamma_m1 * e_int
+                    if phys.p_min >= 0.0
+                        p_new = max(phys.p_min, p_new)
+                    end
+                    u_arr[i, j, k, iP(Eq)] = p_new
+                end
+            end
+            AMReX.next!(mfi)
+        end
+    finally
+        AMReX.close!(mfi)
+    end
+    return nothing
+end

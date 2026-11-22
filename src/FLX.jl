@@ -24,6 +24,16 @@ include("units.jl")
 include("equations.jl")
 include("grid.jl")
 include("timing.jl")
+include("reconstruction.jl")
+include("fluxes.jl")
+include("physics_scalar.jl")
+include("physics_mhd.jl")
+include("bc.jl")
+include("initial_conditions.jl")
+include("solver.jl")
+include("amr.jl")
+include("subcycling.jl")
+include("io.jl")
 
 export Bit
 export OuterBCType, BC_PERIODIC, BC_FLOAT, BC_FIXED, BC_VARY, BC_REFLECT, BC_INFLOW
@@ -51,12 +61,35 @@ export rebuild_status_masks!, update_cell_status!, mark_refined_cells!
 
 export AbstractTimedObject, get_timer, reset_timer!, print_timer
 
+export AbstractLimiter, FirstOrderLimiter, MinmodLimiter, McLimiter, Mc3Limiter
+export make_limiter, reconstruct
+export AbstractFluxScheme, RusanovFlux, LindeFlux, SokolovFlux, HlldFlux
+export make_flux_scheme, hll_combine
+
+export AbstractPhysics, StageInfo, ScalarPhysics, MhdPhysics
+export nface_comp, icmax, eval_b0, cons_to_prim, prim_to_cons_state
+export fast_speed, physical_flux, face_flux, update_cell, after_step_cell
+
+export apply_outer_bc!, apply_body_bc!
+export AbstractInitialCondition, ScalarAdvectionIC, ShockTubeIC, AlfvenWaveIC
+export OrszagTangIC, MhdBlastIC, GemReconnectIC, extend_mhd_prim
+
+export FluidSolver, init_state!, fill_ghost_cells!, compute_fluxes!, replace_coarse_fluxes!
+export update_cells!, average_down!, after_step!, compute_dt, advance!, step!, run!
+export regrid!, advance_subcycled!
+export compute_totals, write_plotfile, write_idl_out
+
 @setup_workload begin
     @compile_workload begin
         _ = Bit.is_true_leaf(Bit.set_owner(Int32(0)))
-        _ = nvar(MhdEq)
-        _ = nflux(MhdHypPeEq)
-        _ = to_code(PlanetaryMhdUnits(), 1.0 * Unitful.u"km", :length)
+        _ = reconstruct(Mc3Limiter(), 1.0, 1.1, 1.3, 1.6, 1.2)
+        phys = MhdPhysics(MhdEq)
+        wL = SVector{8, Float64}(1.0, 0.1, 0.0, 0.0, 0.75, 1.0, 0.0, 1.0)
+        wR = SVector{8, Float64}(0.5, -0.1, 0.0, 0.0, 0.75, -1.0, 0.0, 0.2)
+        _ = face_flux(phys, RusanovFlux(), wL, wR, 1, (0.0, 0.0, 0.0))
+        _ = face_flux(phys, LindeFlux(), wL, wR, 1, (0.0, 0.0, 0.0))
+        _ = face_flux(phys, SokolovFlux(), wL, wR, 1, (0.0, 0.0, 0.0))
+        _ = face_flux(phys, HlldFlux(), wL, wR, 1, (0.0, 0.0, 0.0))
     end
 end
 

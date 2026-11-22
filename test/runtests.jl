@@ -25,6 +25,9 @@ end
 const TEST_SUITES = [
     ("hygiene_perf", "test_hygiene_perf.jl", ["hygiene", "aqua", "perf"]),
     ("phase1", "test_phase1.jl", ["phase1", "bit", "units", "equations", "grid"]),
+    ("equations_numerics", "test_equations_numerics.jl", ["numerics", "limiters", "fluxes"]),
+    ("scalar_advection", "test_scalar_advection.jl", ["scalar", "advection", "amr"]),
+    ("mhd_physics", "test_mhd_physics.jl", ["mhd", "shock", "alfven", "ot", "blast", "subcycling", "io"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})
