@@ -1,0 +1,12 @@
+Manifest.toml
+docs/Manifest.toml
+docs/build/
+docs/node_modules/
+docs/src/examples/
+*.cov
+*.jl.*.cov
+*.jl.mem
+IO2/
+plt*/
+chk*/
+tmp_*/
