@@ -1,0 +1,144 @@
+@testset "Phase 3: MultiIon, FiveMoment, Semi-Implicit, Implicit, Diagnostics, PARAM.in & FLEKS Coupling" begin
+    @testset "MultiIonPeEq (2-fluid H+ / O+ + Pe)" begin
+        grid = FLXGrid(GridConfig(n_cells = (24, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        phys = MultiIonPhysics(MultiIonPeEq; mass_ion = (1.0, 16.0), charge_ion = (1.0, 1.0), collision_rate = 0.05)
+        scfg = SolverConfig(n_order = 2, flux = FLUX_RUSANOV, limiter = LIMITER_MC, n_stage = 2, is_half_step = true, cfl = 0.4)
+        solver = FluidSolver(grid, phys; solver_cfg = scfg)
+        init_state!(solver, (x, y, z) -> begin
+            s = 0.05 * sin(2π * x)
+            SVector{14, Float64}(
+                0.8, 0.1, s, 0.0, 0.2,
+                0.2, 0.1, -s, 0.0, 0.05,
+                1.0, s, 0.0,
+                0.15,
+            )
+        end)
+        m0 = compute_totals(solver).mass
+        run!(solver; max_steps = 6)
+        m1 = compute_totals(solver).mass
+        @test isapprox(m1, m0; rtol = 1.0e-11)
+    end
+
+    @testset "FiveMomentEq{2} (Ion + Electron + Maxwell + Point-Implicit)" begin
+        grid = FLXGrid(GridConfig(n_cells = (24, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        phys = FiveMomentPhysics(FiveMomentEq{2}; q_over_m = (1.0, -25.0), c_light = 5.0)
+        scfg = SolverConfig(n_order = 2, flux = FLUX_RUSANOV, limiter = LIMITER_MINMOD, n_stage = 2, is_half_step = true, cfl = 0.4)
+        solver = FluidSolver(grid, phys; solver_cfg = scfg)
+        init_state!(solver, (x, y, z) -> begin
+            ey = 0.05 * sin(2π * x)
+            bz = 0.05 * sin(2π * x) / 5.0
+            SVector{18, Float64}(
+                1.0, 0.0, 0.0, 0.0, 0.1,
+                0.04, 0.0, 0.0, 0.0, 0.1,
+                0.0, 0.0, bz,
+                0.0, ey, 0.0,
+                0.0, 0.0,
+            )
+        end)
+        m0 = compute_totals(solver).mass
+        run!(solver; max_steps = 6)
+        m1 = compute_totals(solver).mass
+        @test isapprox(m1, m0; rtol = 1.0e-11)
+    end
+
+    @testset "Semi-Implicit Resistivity (Analytic Magnetic Diffusion Decay)" begin
+        eta = 0.1
+        grid = FLXGrid(GridConfig(n_cells = (32, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        phys = MhdPhysics(MhdEq; eta_resist = eta)
+        scfg = SolverConfig(use_semi_implicit = true, semi_impl_coeff = 0.5, semi_tol = 1.0e-8)
+        solver = FluidSolver(grid, phys; solver_cfg = scfg)
+        init_state!(solver, (x, y, z) -> SVector{8, Float64}(1.0, 0.0, 0.0, 0.0, 0.0, sin(2π * x), 0.0, 1.0))
+
+        # Take 10 pure semi-implicit diffusion steps (Crank-Nicolson theta=0.5)
+        dt = 0.02
+        for _ in 1:10
+            res = advance_semi_implicit_resistivity!(solver, dt)
+            @test res.converged
+        end
+        t_tot = 10 * dt
+        expected_amp = exp(-eta * (2π)^2 * t_tot)
+        max_by = 0.0
+        AMReX.each_fab(solver.state_new[1]) do _, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                max_by = max(max_by, abs(arr[i, j, k, iBy(MhdEq)]))
+            end
+        end
+        @test isapprox(max_by, expected_amp; rtol = 0.04)
+    end
+
+    @testset "Fully Implicit Backward-Euler Newton-GMRES (Large CFL)" begin
+        grid = FLXGrid(GridConfig(n_cells = (16, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        phys = ScalarPhysics(velocity = (1.0, 0.0, 0.0))
+        scfg = SolverConfig(n_order = 1, use_implicit = true, impl_coeff = 1.0, impl_tol = 1.0e-7, max_iter_newton = 3)
+        solver = FluidSolver(grid, phys; solver_cfg = scfg)
+        init_state!(solver, ScalarAdvectionIC(kind = :sine, amplitude = 1.0))
+        m0 = compute_totals(solver).mass
+        # Explicit CFL=1 would be dt = 1/16 = 0.0625; take CFL=4 (dt = 0.25) implicitly!
+        res = advance_implicit!(solver, 0.25)
+        @test res.converged
+        m1 = compute_totals(solver).mass
+        @test isapprox(m1, m0; atol = 1.0e-10)
+    end
+
+    @testset "Diagnostics: Satellite Sample, GroundMag, Field-Line Trace & SolarWindTable" begin
+        grid = FLXGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (-4.0, -4.0, 0.0), prob_hi = (4.0, 4.0, 1.0), is_periodic = (true, true, true)))
+        phys = MhdPhysics(MhdEq; use_b0 = true, dipole_moment = (0.0, 0.0, -1.0))
+        solver = FluidSolver(grid, phys)
+        init_state!(solver, (x, y, z) -> SVector{8, Float64}(1.0 + 0.1 * x, 0.0, 0.0, 0.0, 0.0, 0.1 * sin(x), 0.0, 1.0))
+
+        val = sample_point(solver, (1.0, 0.0, 0.0))
+        @test isapprox(val[iRho(MhdEq)], 1.1; atol = 0.05)
+
+        db = compute_ground_mag(solver, (0.0, 0.0, 0.0); r_min = 0.5)
+        @test all(isfinite, db)
+
+        pts = trace_field_line(solver, (2.0, 0.0, 0.0); ds = 0.2, max_steps = 10)
+        @test length(pts) >= 2
+
+        sw = SolarWindTable([0.0, 10.0], [SVector{8, Float64}(1, 0, 0, 0, 0, 0, 1, 1), SVector{8, Float64}(2, 0, 0, 0, 0, 0, -1, 2)])
+        s_mid = sw(0.0, 0.0, 0.0, 5.0)
+        @test isapprox(s_mid[1], 1.5; atol = 1.0e-14)
+        @test isapprox(s_mid[7], 0.0; atol = 1.0e-14)
+    end
+
+    @testset "PARAM.in Reader (C++ FLX mag_bench.in Parity)" begin
+        mag_in = "/home/hyzhou/simulation/FLX/tests/benchmark/mag_bench.in"
+        if isfile(mag_in)
+            pc = read_param_in(mag_in)
+            @test pc.solver_cfg.flux == FLUX_LINDE
+            @test pc.solver_cfg.limiter == LIMITER_MC3
+            @test pc.grid_cfg.use_body
+            @test pc.grid_cfg.body_radius > 0.0
+        end
+    end
+
+    @testset "Native Julia FLEKS.jl Shared-Grid Coupling" begin
+        gcfg = GridConfig(n_cells = (16, 16, 1), prob_lo = (-4.0, -4.0, 0.0), prob_hi = (4.0, 4.0, 1.0), is_periodic = (true, true, true))
+        grid = FLXGrid(gcfg)
+        # Wrap the exact same AMReX.AmrCore in a second FLXGrid (same pattern as FLEKSGrid(grid.amr))
+        grid_shared = FLXGrid(grid.amr, gcfg)
+        mark_pic_region!(grid_shared, AbstractGeoShape[BoxShape((-1.0, -1.0, -1.0), (1.0, 1.0, 2.0))]; buffer_width = 0.5)
+
+        n_pic = 0
+        AMReX.each_fab(grid_shared.cell_status[1]) do _, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                Bit.is_pic_active(arr[i, j, k, 1]) && (n_pic += 1)
+            end
+        end
+        @test n_pic > 0
+
+        phys = MhdPhysics(MhdEq)
+        solver = FluidSolver(grid_shared, phys)
+        init_state!(solver, (x, y, z) -> SVector{8, Float64}(1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.2))
+
+        pic_B = allocate_cell_mf(grid_shared, 0, 3, 1)
+        pic_M = allocate_cell_mf(grid_shared, 0, 5, 1)
+        extract_pic_coupling_state!(pic_B, pic_M, solver, 0)
+        AMReX.set_val_comp!(pic_M, 2.0, 0, 1, 0) # pretend PIC doubled density inside PIC box
+        inject_pic_feedback!(solver, pic_B, pic_M, 0; alpha = 1.0)
+        center_val = sample_point(solver, (0.0, 0.0, 0.0))
+        @test isapprox(center_val[iRho(MhdEq)], 2.0; atol = 1.0e-12)
+    end
+end

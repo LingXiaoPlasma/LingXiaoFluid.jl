@@ -28,6 +28,7 @@ const TEST_SUITES = [
     ("equations_numerics", "test_equations_numerics.jl", ["numerics", "limiters", "fluxes"]),
     ("scalar_advection", "test_scalar_advection.jl", ["scalar", "advection", "amr"]),
     ("mhd_physics", "test_mhd_physics.jl", ["mhd", "shock", "alfven", "ot", "blast", "subcycling", "io"]),
+    ("phase3", "test_phase3.jl", ["phase3", "multiion", "fivemoment", "implicit", "semi_implicit", "param", "diagnostics", "fleks"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})

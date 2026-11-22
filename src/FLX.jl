@@ -34,6 +34,14 @@ include("solver.jl")
 include("amr.jl")
 include("subcycling.jl")
 include("io.jl")
+include("physics_multiion.jl")
+include("physics_fivemoment.jl")
+include("planet.jl")
+include("diagnostics.jl")
+include("semi_implicit.jl")
+include("implicit.jl")
+include("param_reader.jl")
+include("fleks_coupling.jl")
 
 export Bit
 export OuterBCType, BC_PERIODIC, BC_FLOAT, BC_FIXED, BC_VARY, BC_REFLECT, BC_INFLOW
@@ -66,7 +74,7 @@ export make_limiter, reconstruct
 export AbstractFluxScheme, RusanovFlux, LindeFlux, SokolovFlux, HlldFlux
 export make_flux_scheme, hll_combine
 
-export AbstractPhysics, StageInfo, ScalarPhysics, MhdPhysics
+export AbstractPhysics, StageInfo, ScalarPhysics, MhdPhysics, MultiIonPhysics, FiveMomentPhysics
 export nface_comp, icmax, eval_b0, cons_to_prim, prim_to_cons_state
 export fast_speed, physical_flux, face_flux, update_cell, after_step_cell
 
@@ -78,6 +86,12 @@ export FluidSolver, init_state!, fill_ghost_cells!, compute_fluxes!, replace_coa
 export update_cells!, average_down!, after_step!, compute_dt, advance!, step!, run!
 export regrid!, advance_subcycled!
 export compute_totals, write_plotfile, write_idl_out
+
+export SolarWindTable, read_solar_wind_file
+export sample_point, compute_ground_mag, trace_field_line
+export advance_semi_implicit_resistivity!, advance_implicit!
+export ParamConfig, read_param_in
+export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
 
 @setup_workload begin
     @compile_workload begin

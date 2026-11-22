@@ -102,7 +102,7 @@ function init_state!(solver::FluidSolver{Eq}, ic_fn; is_primitive::Bool = true) 
                 xc, yc, zc = cell_center(plo, dx, i, j, k)
                 raw = ic_fn(xc, yc, zc)
                 w = SVector{nv, Float64}(raw)
-                u = (is_primitive && Eq <: AbstractSingleFluidMhd) ? prim_to_cons_state(solver.phys, w) : w
+                u = (is_primitive && !(Eq === ScalarEq)) ? prim_to_cons_state(solver.phys, w) : w
                 for n in 1:nv
                     arr[i, j, k, n] = u[n]
                 end
@@ -557,6 +557,10 @@ SSP-RK2/3) or Berger-Oliger level subcycling (`solver_cfg.use_subcycling == true
 """
 function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
     @timeit solver.timer "advance!" begin
+        if solver.solver_cfg.use_implicit
+            advance_implicit!(solver, dt)
+            return solver
+        end
         if solver.solver_cfg.use_subcycling && n_levels(solver.grid) > 1
             advance_subcycled!(solver, 0, solver.time, dt)
             after_step!(solver, dt)
@@ -599,6 +603,9 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
         end
 
         after_step!(solver, dt)
+        if solver.solver_cfg.use_semi_implicit && Eq <: AbstractSingleFluidMhd
+            advance_semi_implicit_resistivity!(solver, dt)
+        end
         if is_ta
             solver.time += dt
         end

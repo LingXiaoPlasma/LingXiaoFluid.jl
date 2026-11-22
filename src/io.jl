@@ -106,6 +106,36 @@ function compute_totals(solver::FluidSolver{Eq}) where {Eq <: AbstractSingleFlui
     return (; mass, momentum = (mx_tot, my_tot, mz_tot), b_energy, total_energy, max_div_b)
 end
 
+function compute_totals(solver::FluidSolver{Eq}) where {Eq}
+    mass = 0.0
+    nf = nfluid(Eq)
+    for lev in 0:(n_levels(solver.grid) - 1)
+        dV = cell_volume(solver.grid, lev)
+        u_mf = solver.state_new[lev + 1]
+        cs_mf = solver.grid.cell_status[lev + 1]
+        mfi = AMReX.JlMFIter(u_mf, false)
+        try
+            while AMReX.is_valid(mfi)
+                vbx = AMReX.valid_box(mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                u_arr = AMReX.array4(u_mf, mfi)
+                cs_arr = AMReX.iarray4(cs_mf, mfi)
+                @inbounds for k in rz, j in ry, i in rx
+                    Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
+                    for f in 1:nf
+                        mass += u_arr[i, j, k, iFluidRho(Eq, f)] * dV
+                    end
+                end
+                AMReX.next!(mfi)
+            end
+        finally
+            AMReX.close!(mfi)
+        end
+    end
+    mass = AMReX.parallel_reduce_sum_real(mass)
+    return (; mass)
+end
+
 """
     write_plotfile(solver::FluidSolver{Eq}, dirname::AbstractString)
 
