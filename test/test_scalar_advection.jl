@@ -2,7 +2,7 @@
     @testset "1D Sine Wave 2nd-Order Convergence" begin
         errs = Float64[]
         for nx in (32, 64)
-            grid = FLXGrid(GridConfig(n_cells = (nx, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+            grid = FluidGrid(GridConfig(n_cells = (nx, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
             phys = ScalarPhysics(velocity = (1.0, 0.0, 0.0))
             scfg = SolverConfig(n_order = 2, limiter = LIMITER_MC, limiter_beta = 1.5, n_stage = 2, is_half_step = true, cfl = 0.5)
             solver = FluidSolver(grid, phys; solver_cfg = scfg)
@@ -36,7 +36,7 @@
             is_periodic = (true, true, true), max_level = 1, max_grid_size = 8,
         )
         shapes = AbstractGeoShape[BoxShape((0.25, 0.25, -1.0), (0.75, 0.75, 2.0))]
-        grid = FLXGrid(gcfg; refine_shapes = shapes)
+        grid = FluidGrid(gcfg; refine_shapes = shapes)
         phys = ScalarPhysics(velocity = (1.0, 0.5, 0.0))
         ic = ScalarAdvectionIC(kind = :gaussian, center = (0.5, 0.5, 0.0), width = 0.12)
 

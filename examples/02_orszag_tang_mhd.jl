@@ -1,13 +1,13 @@
 # # 2D Orszag-Tang MHD Vortex
 #
-# Classic 2D ideal MHD benchmark comparing Linde (HLLE) + MC3 reconstruction on `FLX.jl`.
+# Classic 2D ideal MHD benchmark comparing Linde (HLLE) + MC3 reconstruction on `LingXiaoFluid.jl`.
 
 using AMReX
-using FLX
+using LingXiaoFluid
 
 AMReX.amrex_init(false)
 try
-    grid = FLXGrid(GridConfig(
+    grid = FluidGrid(GridConfig(
         n_cells = (64, 64, 1),
         prob_lo = (0.0, 0.0, 0.0),
         prob_hi = (1.0, 1.0, 1.0),

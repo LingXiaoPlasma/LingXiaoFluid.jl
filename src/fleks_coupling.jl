@@ -1,16 +1,16 @@
-# Native Julia Shared-Grid Coupling Interface for FLEKS.jl (MHD-AEPIC)
+# Native Julia Shared-Grid Coupling Interface for LingXiaoPIC.jl (MHD-AEPIC)
 #
-# Because FLX.jl and FLEKS.jl both build on AMReX.jl and share identical Bit positions (0..9, 16..17),
+# Because LingXiaoFluid.jl and LingXiaoPIC.jl both build on AMReX.jl and share identical Bit positions (0..9, 16..17),
 # a coupled MHD-PIC simulation can share one `AMReX.JlAmrCoreAllocated` mesh hierarchy with zero C++ glue!
 
 """
-    mark_pic_region!(grid::FLXGrid, shapes::AbstractVector{<:AbstractGeoShape}; buffer_width::Float64=0.0)
+    mark_pic_region!(grid::FluidGrid, shapes::AbstractVector{<:AbstractGeoShape}; buffer_width::Float64=0.0)
 
 Mark cells inside `shapes` with `Bit.iPicActive_` (and surrounding buffer cells within
 `buffer_width` with `Bit.iPicBuffer_`) across all AMR levels of `grid.cell_status`.
 """
 function mark_pic_region!(
-        grid::FLXGrid, shapes::AbstractVector{<:AbstractGeoShape};
+        grid::FluidGrid, shapes::AbstractVector{<:AbstractGeoShape};
         buffer_width::Float64 = 0.0,
     )
     for lev in 0:(n_levels(grid) - 1)

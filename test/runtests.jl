@@ -4,7 +4,7 @@ using OffsetArrays
 using StaticArrays
 using TimerOutputs
 using AMReX
-using FLX
+using LingXiaoFluid
 using Unitful
 
 function parse_test_args(args::Vector{String})
@@ -40,7 +40,7 @@ end
 const (TEST_FILTERS, INCLUDE_EXPENSIVE) = parse_test_args(ARGS)
 
 try
-    @testset "FLX.jl Test Suite" begin
+    @testset "LingXiaoFluid.jl Test Suite" begin
         for (suite_name, filename, aliases) in TEST_SUITES
             if should_run_suite(suite_name, aliases, TEST_FILTERS)
                 if suite_name != "hygiene_perf" && !AMReX.amrex_initialized()

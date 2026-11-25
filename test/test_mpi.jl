@@ -1,16 +1,16 @@
-# Multi-rank MPI verification script for FLX.jl
-# Run with: mpirun -np 4 julia --project=FLX.jl FLX.jl/test/test_mpi.jl
+# Multi-rank MPI verification script for LingXiaoFluid.jl
+# Run with: mpirun -np 4 julia --project=LingXiaoFluid.jl LingXiaoFluid.jl/test/test_mpi.jl
 
 using Test
 using AMReX
-using FLX
+using LingXiaoFluid
 
 AMReX.amrex_init(false)
 try
     rank = Int(AMReX.parallel_myproc())
     nprocs = Int(AMReX.parallel_nprocs())
 
-    grid = FLXGrid(GridConfig(
+    grid = FluidGrid(GridConfig(
         n_cells = (32, 32, 1),
         prob_lo = (0.0, 0.0, 0.0),
         prob_hi = (1.0, 1.0, 1.0),

@@ -54,7 +54,7 @@ end
 """
     read_param_in(filename::AbstractString) -> ParamConfig
 
-Parse a BATS-R-US / C++ FLX `PARAM.in` file into `FLX.jl` configuration structs.
+Parse a BATS-R-US / C++ FLX `PARAM.in` file into `LingXiaoFluid.jl` configuration structs.
 """
 function read_param_in(filename::AbstractString)::ParamConfig
     cmds = Dict{String, Vector{String}}()

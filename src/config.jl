@@ -1,4 +1,4 @@
-# Configuration structs and enums for FLX.jl (mirroring FLX SolverParams/GridParams and FLEKS.jl config.jl)
+# Configuration structs and enums for LingXiaoFluid.jl (mirroring FLX SolverParams/GridParams and LingXiaoPIC.jl config.jl)
 
 """
     OuterBCType
@@ -111,7 +111,7 @@ end
 """
     GridConfig
 
-Mesh and geometry configuration for [`FLXGrid`](@ref).
+Mesh and geometry configuration for [`FluidGrid`](@ref).
 """
 Base.@kwdef struct GridConfig
     n_cells::NTuple{3, Int} = (32, 32, 1)

@@ -1,7 +1,7 @@
 # Core FluidSolver{Eq, Lim, Flx, Phys} (mirroring FLX FluidSolver.cpp & FluidSolverKernels.h)
 
 """
-    FluidSolver(grid::FLXGrid, phys::AbstractPhysics{Eq};
+    FluidSolver(grid::FluidGrid, phys::AbstractPhysics{Eq};
                 solver_cfg=SolverConfig(), amr_cfg=AmrConfig(), bc_cfg=BCConfig(),
                 units=NormalizedUnits(), vary_bc_fn=nothing)
 
@@ -18,7 +18,7 @@ mutable struct FluidSolver{
         Phys <: AbstractPhysics{Eq},
         U <: AbstractUnitSystem,
     } <: AbstractTimedObject
-    grid::FLXGrid
+    grid::FluidGrid
     phys::Phys
     limiter::Lim
     flux_scheme::Flx
@@ -43,7 +43,7 @@ mutable struct FluidSolver{
 end
 
 function FluidSolver(
-        grid::FLXGrid, phys::Phys;
+        grid::FluidGrid, phys::Phys;
         solver_cfg::SolverConfig = SolverConfig(),
         amr_cfg::AmrConfig = AmrConfig(),
         bc_cfg::BCConfig = BCConfig(),

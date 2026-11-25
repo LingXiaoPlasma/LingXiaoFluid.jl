@@ -1,4 +1,4 @@
-# Consistent physical unit systems for FLX.jl (matching FLX Units.h and FLEKS.jl units.jl)
+# Consistent physical unit systems for LingXiaoFluid.jl (matching FLX Units.h and LingXiaoPIC.jl units.jl)
 #
 # Dimensional inputs given as `Unitful.Quantity` are converted once at setup to Float64
 # normalized code units. Inner solver kernels only operate on Float64.

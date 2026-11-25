@@ -1,11 +1,11 @@
 @doc raw"""
-    FLX
+    LingXiaoFluid
 
 Hybrid Julia + C++ AMReX fluid and magnetohydrodynamics (MHD) solver built on
-`AMReX.jl`, mirroring the package structure of `FLEKS.jl` and the numerical algorithms
+`AMReX.jl`, mirroring the package structure of `LingXiaoPIC.jl` and the numerical algorithms
 of C++ `FLX` / BATS-R-US.
 """
-module FLX
+module LingXiaoFluid
 
 using AMReX
 using Krylov
@@ -63,7 +63,7 @@ export iRho, iSp0, iRhoUx, iRhoUy, iRhoUz, iBx, iBy, iBz, iP, iHyp, iPe, iPpar, 
 export iFluidRho, iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidPpar
 export iEx, iEy, iEz, iHypB, iHypE
 
-export FLXGrid, n_levels, face_box_array, cell_volume, inv_cell_volume, cell_center
+export FluidGrid, n_levels, face_box_array, cell_volume, inv_cell_volume, cell_center
 export allocate_cell_mf, allocate_face_mf, allocate_cell_imf
 export rebuild_status_masks!, update_cell_status!, mark_refined_cells!
 
@@ -107,4 +107,4 @@ export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
     end
 end
 
-end # module FLX
+end # module LingXiaoFluid

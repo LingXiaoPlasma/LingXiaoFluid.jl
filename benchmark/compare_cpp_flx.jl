@@ -6,11 +6,11 @@
 #   and TimerOutputs breakdown.
 #
 # Usage:
-#   julia --project=FLX.jl FLX.jl/benchmark/compare_cpp_flx.jl [nsteps=30] [nx=128] [ny=64] [nz=64]
-#   mpirun -np 4 julia --project=FLX.jl FLX.jl/benchmark/compare_cpp_flx.jl 30
+#   julia --project=LingXiaoFluid.jl LingXiaoFluid.jl/benchmark/compare_cpp_flx.jl [nsteps=30] [nx=128] [ny=64] [nz=64]
+#   mpirun -np 4 julia --project=LingXiaoFluid.jl LingXiaoFluid.jl/benchmark/compare_cpp_flx.jl 30
 
 using AMReX
-using FLX
+using LingXiaoFluid
 using StaticArrays
 using Printf
 using TimerOutputs
@@ -33,7 +33,7 @@ function run_mag_bench(; nsteps::Int = 30, n_cells::NTuple{3, Int} = (128, 64, 6
             body_center = (0.0, 0.0, 0.0),
             body_radius = 2.5,
         )
-        grid = FLXGrid(gcfg)
+        grid = FluidGrid(gcfg)
 
         sw = SVector{8, Float64}(1.0, -1.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.1)
         bs = SVector{8, Float64}(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2)
@@ -85,7 +85,7 @@ function run_mag_bench(; nsteps::Int = 30, n_cells::NTuple{3, Int} = (128, 64, 6
 
         if rank == 0
             @printf(
-                "FLX.jl mag_bench | ranks=%d | cells=%d (%dx%dx%d) | steps=%d | JIT=%.2fs | time=%.3fs | %.1f ms/step | %.2f Mcell-steps/s\n",
+                "LingXiaoFluid.jl mag_bench | ranks=%d | cells=%d (%dx%dx%d) | steps=%d | JIT=%.2fs | time=%.3fs | %.1f ms/step | %.2f Mcell-steps/s\n",
                 nprocs, total_cells, n_cells[1], n_cells[2], n_cells[3], nsteps, t_jit, elapsed, ms_per_step, mcell_steps_s,
             )
             print_timer(solver; allocations = true)

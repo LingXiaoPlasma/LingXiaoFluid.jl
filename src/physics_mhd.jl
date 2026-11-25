@@ -13,7 +13,7 @@ Single-fluid MHD physics configuration and device-equivalent pure Julia kernels 
 - `MhdMultiSpeciesEq{NS}` (multi-species advected densities)
 
 State vector stores `(Rho, [Sp...], Mx, My, Mz, Bx1, By1, Bz1, [Hyp], [Pe], [Ppar], P)` with
-pressures (not total energy) in the state array, matching BATS-R-US / C++ FLX.
+pressures (not total energy) in the state array, matching BATS-R-US / C++ LingXiaoFluid.
 """
 struct MhdPhysics{Eq <: AbstractSingleFluidMhd, NV} <: AbstractPhysics{Eq}
     gamma::Float64
@@ -102,7 +102,7 @@ function MhdPhysics(
     return MhdPhysics{Eq, nv}(
         gamma, gamma - 1.0, 1.0 / (gamma - 1.0),
         gamma_e, gamma_e - 1.0, 1.0 / (gamma_e - 1.0),
-        use_hyp && FLX.use_hyp(Eq), speed_hyp, hyp_decay,
+        use_hyp && LingXiaoFluid.use_hyp(Eq), speed_hyp, hyp_decay,
         use_divb_source, use_b0_source, use_db_trick,
         use_non_conservative, use_electron_entropy && use_pe(Eq),
         use_electron_energy && use_pe(Eq), electron_per_mass,
@@ -509,7 +509,7 @@ end
     face_flux(phys::MhdPhysics{Eq}, scheme, wL, wR, dir, b0) -> SVector{NFace, Float64}
 
 Compute numerical flux and auxiliary face quantities (`cmax, Bn, Un, dBn, B0, Uavg`).
-Matches `MhdPhysics::face_flux` in C++ FLX.
+Matches `MhdPhysics::face_flux` in C++ LingXiaoFluid.
 """
 @inline function face_flux(
         phys::MhdPhysics{Eq, NV}, scheme::Flx,

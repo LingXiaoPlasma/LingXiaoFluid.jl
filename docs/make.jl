@@ -1,16 +1,16 @@
 using Documenter
 using AMReX
-using FLX
+using LingXiaoFluid
 
 !AMReX.amrex_initialized() && AMReX.amrex_init(false)
 
-DocMeta.setdocmeta!(FLX, :DocTestSetup, :(using AMReX, FLX); recursive = true)
+DocMeta.setdocmeta!(LingXiaoFluid, :DocTestSetup, :(using AMReX, LingXiaoFluid); recursive = true)
 
 try
     makedocs(;
-        modules = [FLX],
+        modules = [LingXiaoFluid],
         authors = "Hongyang Zhou <hyzhou@umich.edu>",
-        sitename = "FLX.jl",
+        sitename = "LingXiaoFluid.jl",
         pages = [
             "Home" => "index.md",
         ],

@@ -1,10 +1,10 @@
-# Status bitmasks for cell_status matching FLX include/core/CellStatus.h and FLEKS.jl src/bit.jl
+# Status bitmasks for cell_status matching FLX include/core/CellStatus.h and LingXiaoPIC.jl src/bit.jl
 
 """
     Bit
 
 Status bitmask flags and bitwise helper functions for cell-centered (`cell_status`)
-`iMultiFab` masks on an `FLXGrid`. Bit positions 0–9 match `FLEKS.Bit` identically so
+`iMultiFab` masks on a `FluidGrid`. Bit positions 0–9 match `LingXiaoPIC.Bit` identically so
 fluid and PIC solvers can share a single grid and cell status mask.
 """
 module Bit

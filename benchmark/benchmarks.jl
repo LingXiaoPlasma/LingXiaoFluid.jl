@@ -1,6 +1,6 @@
 using BenchmarkTools
 using AMReX
-using FLX
+using LingXiaoFluid
 using StaticArrays
 
 if !AMReX.amrex_initialized()
@@ -29,7 +29,7 @@ end
 
 SUITE["solvers"] = BenchmarkGroup(["mhd", "amr"])
 let
-    grid = FLXGrid(GridConfig(n_cells = (32, 32, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true), max_grid_size = 16))
+    grid = FluidGrid(GridConfig(n_cells = (32, 32, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true), max_grid_size = 16))
     phys = MhdPhysics(MhdEq)
     scfg = SolverConfig(n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_MC3, n_stage = 2, is_half_step = true, cfl = 0.4)
     solver = FluidSolver(grid, phys; solver_cfg = scfg)

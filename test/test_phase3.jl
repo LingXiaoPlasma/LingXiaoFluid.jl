@@ -1,6 +1,6 @@
 @testset "Phase 3: MultiIon, FiveMoment, Semi-Implicit, Implicit, Diagnostics, PARAM.in & FLEKS Coupling" begin
     @testset "MultiIonPeEq (2-fluid H+ / O+ + Pe)" begin
-        grid = FLXGrid(GridConfig(n_cells = (24, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        grid = FluidGrid(GridConfig(n_cells = (24, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
         phys = MultiIonPhysics(MultiIonPeEq; mass_ion = (1.0, 16.0), charge_ion = (1.0, 1.0), collision_rate = 0.05)
         scfg = SolverConfig(n_order = 2, flux = FLUX_RUSANOV, limiter = LIMITER_MC, n_stage = 2, is_half_step = true, cfl = 0.4)
         solver = FluidSolver(grid, phys; solver_cfg = scfg)
@@ -20,7 +20,7 @@
     end
 
     @testset "FiveMomentEq{2} (Ion + Electron + Maxwell + Point-Implicit)" begin
-        grid = FLXGrid(GridConfig(n_cells = (24, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        grid = FluidGrid(GridConfig(n_cells = (24, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
         phys = FiveMomentPhysics(FiveMomentEq{2}; q_over_m = (1.0, -25.0), c_light = 5.0)
         scfg = SolverConfig(n_order = 2, flux = FLUX_RUSANOV, limiter = LIMITER_MINMOD, n_stage = 2, is_half_step = true, cfl = 0.4)
         solver = FluidSolver(grid, phys; solver_cfg = scfg)
@@ -43,7 +43,7 @@
 
     @testset "Semi-Implicit Resistivity (Analytic Magnetic Diffusion Decay)" begin
         eta = 0.1
-        grid = FLXGrid(GridConfig(n_cells = (32, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        grid = FluidGrid(GridConfig(n_cells = (32, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
         phys = MhdPhysics(MhdEq; eta_resist = eta)
         scfg = SolverConfig(use_semi_implicit = true, semi_impl_coeff = 0.5, semi_tol = 1.0e-8)
         solver = FluidSolver(grid, phys; solver_cfg = scfg)
@@ -68,7 +68,7 @@
     end
 
     @testset "Fully Implicit Backward-Euler Newton-GMRES (Large CFL)" begin
-        grid = FLXGrid(GridConfig(n_cells = (16, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        grid = FluidGrid(GridConfig(n_cells = (16, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
         phys = ScalarPhysics(velocity = (1.0, 0.0, 0.0))
         scfg = SolverConfig(n_order = 1, use_implicit = true, impl_coeff = 1.0, impl_tol = 1.0e-7, max_iter_newton = 3)
         solver = FluidSolver(grid, phys; solver_cfg = scfg)
@@ -82,7 +82,7 @@
     end
 
     @testset "Diagnostics: Satellite Sample, GroundMag, Field-Line Trace & SolarWindTable" begin
-        grid = FLXGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (-4.0, -4.0, 0.0), prob_hi = (4.0, 4.0, 1.0), is_periodic = (true, true, true)))
+        grid = FluidGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (-4.0, -4.0, 0.0), prob_hi = (4.0, 4.0, 1.0), is_periodic = (true, true, true)))
         phys = MhdPhysics(MhdEq; use_b0 = true, dipole_moment = (0.0, 0.0, -1.0))
         solver = FluidSolver(grid, phys)
         init_state!(solver, (x, y, z) -> SVector{8, Float64}(1.0 + 0.1 * x, 0.0, 0.0, 0.0, 0.0, 0.1 * sin(x), 0.0, 1.0))
@@ -113,11 +113,11 @@
         end
     end
 
-    @testset "Native Julia FLEKS.jl Shared-Grid Coupling" begin
+    @testset "Native Julia LingXiaoPIC.jl Shared-Grid Coupling" begin
         gcfg = GridConfig(n_cells = (16, 16, 1), prob_lo = (-4.0, -4.0, 0.0), prob_hi = (4.0, 4.0, 1.0), is_periodic = (true, true, true))
-        grid = FLXGrid(gcfg)
-        # Wrap the exact same AMReX.AmrCore in a second FLXGrid (same pattern as FLEKSGrid(grid.amr))
-        grid_shared = FLXGrid(grid.amr, gcfg)
+        grid = FluidGrid(gcfg)
+        # Wrap the exact same AMReX.AmrCore in a second FluidGrid (same pattern as PICGrid(grid.amr))
+        grid_shared = FluidGrid(grid.amr, gcfg)
         mark_pic_region!(grid_shared, AbstractGeoShape[BoxShape((-1.0, -1.0, -1.0), (1.0, 1.0, 2.0))]; buffer_width = 0.5)
 
         n_pic = 0

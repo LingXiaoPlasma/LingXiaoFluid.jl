@@ -1,14 +1,14 @@
 # Outer domain boundary conditions & inner body boundary handling (matching FLX OuterBc.h)
 
 """
-    apply_outer_bc!(mf, grid::FLXGrid, lev::Int, bc::BCConfig, phys::AbstractPhysics{Eq};
+    apply_outer_bc!(mf, grid::FluidGrid, lev::Int, bc::BCConfig, phys::AbstractPhysics{Eq};
                     time::Float64=0.0, vary_fn=nothing)
 
 Fill non-periodic physical domain ghost cells of `mf` on level `lev` according to `bc`.
 Supports `BC_PERIODIC`, `BC_FLOAT`, `BC_FIXED`, `BC_INFLOW`, `BC_VARY`, and `BC_REFLECT`.
 """
 function apply_outer_bc!(
-        mf::AMReX.JlMultiFab, grid::FLXGrid, lev::Int, bc::BCConfig,
+        mf::AMReX.JlMultiFab, grid::FluidGrid, lev::Int, bc::BCConfig,
         phys::AbstractPhysics{Eq};
         time::Float64 = 0.0,
         vary_fn = nothing,
@@ -124,11 +124,11 @@ end
 end
 
 """
-    apply_body_bc!(mf, grid::FLXGrid, lev::Int, phys::AbstractPhysics{Eq})
+    apply_body_bc!(mf, grid::FluidGrid, lev::Int, phys::AbstractPhysics{Eq})
 
 Enforce the fixed inner-body state inside all cells marked `Bit.is_body`.
 """
-function apply_body_bc!(mf::AMReX.JlMultiFab, grid::FLXGrid, lev::Int, phys::AbstractPhysics{Eq}) where {Eq}
+function apply_body_bc!(mf::AMReX.JlMultiFab, grid::FluidGrid, lev::Int, phys::AbstractPhysics{Eq}) where {Eq}
     grid.config.use_body || return nothing
     cs = grid.cell_status[lev + 1]
     body_u = _body_cons_state(phys)

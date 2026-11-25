@@ -2,7 +2,7 @@
     @testset "1D Circularly Polarized Alfven Wave (All 4 Fluxes)" begin
         ic = AlfvenWaveIC(rho0 = 1.0, p0 = 0.1, bx0 = 1.0, amp = 0.1, wavelength = 1.0)
         for flx in (FLUX_RUSANOV, FLUX_LINDE, FLUX_SOKOLOV, FLUX_HLLD)
-            grid = FLXGrid(GridConfig(n_cells = (32, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+            grid = FluidGrid(GridConfig(n_cells = (32, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
             phys = MhdPhysics(MhdEq; gamma = 5.0 / 3.0)
             scfg = SolverConfig(n_order = 2, flux = flx, limiter = LIMITER_MC3, n_stage = 2, is_half_step = true, cfl = 0.5)
             solver = FluidSolver(grid, phys; solver_cfg = scfg)
@@ -28,7 +28,7 @@
     end
 
     @testset "1D Brio-Wu Shock Tube (Float BC, SSP-RK3)" begin
-        grid = FLXGrid(GridConfig(n_cells = (64, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (false, true, true)))
+        grid = FluidGrid(GridConfig(n_cells = (64, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (false, true, true)))
         phys = MhdPhysics(MhdEq; gamma = 2.0)
         scfg = SolverConfig(n_order = 2, flux = FLUX_HLLD, limiter = LIMITER_MINMOD, n_stage = 3, is_half_step = false, cfl = 0.4)
         bc = BCConfig(xlo = BC_FLOAT, xhi = BC_FLOAT)
@@ -52,7 +52,7 @@
     @testset "2D Orszag-Tang Vortex + Extended MHD Equations" begin
         ot = OrszagTangIC(gamma = 5.0 / 3.0, L = 1.0)
         for Eq in (MhdEq, MhdHypEq, MhdPeEq, MhdAnisoPEq)
-            grid = FLXGrid(GridConfig(n_cells = (24, 24, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true), max_grid_size = 12))
+            grid = FluidGrid(GridConfig(n_cells = (24, 24, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true), max_grid_size = 12))
             phys = MhdPhysics(Eq; gamma = 5.0 / 3.0, speed_hyp = 2.0, hyp_decay = 0.2, tau_aniso = 0.5)
             scfg = SolverConfig(n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_MC3, n_stage = 2, is_half_step = true, cfl = 0.4)
             solver = FluidSolver(grid, phys; solver_cfg = scfg)
@@ -71,7 +71,7 @@
             is_periodic = (true, true, true), max_level = 1, max_grid_size = 8,
         )
         acfg = AmrConfig(regrid_interval = 4, grad_var = iP(MhdEq), grad_threshold = 0.3)
-        grid = FLXGrid(gcfg)
+        grid = FluidGrid(gcfg)
         phys = MhdPhysics(MhdEq; gamma = 5.0 / 3.0, rho_min = 1.0e-6, p_min = 1.0e-6, use_fofc_repair = true)
         scfg = SolverConfig(n_order = 2, flux = FLUX_RUSANOV, limiter = LIMITER_MC, n_stage = 2, is_half_step = true, cfl = 0.35, use_fofc = true)
         solver = FluidSolver(grid, phys; solver_cfg = scfg, amr_cfg = acfg)
@@ -90,7 +90,7 @@
             use_body = true, body_center = (0.0, 0.0, 0.0), body_radius = 1.0,
         )
         shapes = AbstractGeoShape[BoxShape((-2.0, -2.0, -1.0), (2.0, 2.0, 2.0))]
-        grid = FLXGrid(gcfg; refine_shapes = shapes)
+        grid = FluidGrid(gcfg; refine_shapes = shapes)
         sw = SVector{8, Float64}(1.0, -1.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.1)
         bs = SVector{8, Float64}(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2)
         phys = MhdPhysics(

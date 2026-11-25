@@ -1,16 +1,16 @@
-# FLXGrid wrapping AMReX.JlAmrCore and managing cell_status bitmasks
-# Mirrors FLEKS.jl/src/grid.jl and FLX/src/core/Grid.cpp so FLX.jl and FLEKS.jl can share a grid.
+# FluidGrid wrapping AMReX.JlAmrCore and managing cell_status bitmasks
+# Mirrors LingXiaoPIC.jl/src/grid.jl and FLX/src/core/Grid.cpp so LingXiaoFluid.jl and LingXiaoPIC.jl can share a grid.
 
 """
-    FLXGrid(cfg::GridConfig; refine_shapes=AbstractGeoShape[])
-    FLXGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes=AbstractGeoShape[])
+    FluidGrid(cfg::GridConfig; refine_shapes=AbstractGeoShape[])
+    FluidGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes=AbstractGeoShape[])
 
 Multi-level block-structured Cartesian AMR grid wrapping `AMReX.JlAmrCoreAllocated` and
 maintaining cell-centered `cell_status` (`iMultiFab`) bitmasks across `0:finest_level(grid)`.
 Supports 1D (`ny == 1 && nz == 1`), fake-2D (`nz == 1`), and full 3D grids, as well as
-wrapping an existing `AMReX.AmrCore` for native shared-grid coupling with `FLEKS.jl`.
+wrapping an existing `AMReX.AmrCore` for native shared-grid coupling with `LingXiaoPIC.jl`.
 """
-mutable struct FLXGrid
+mutable struct FluidGrid
     config::GridConfig
     amr::AMReX.JlAmrCoreAllocated
     cell_status::Vector{AMReX.JliMultiFabAllocated}
@@ -21,7 +21,7 @@ mutable struct FLXGrid
     refine_shapes::Vector{AbstractGeoShape}
 end
 
-function FLXGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
+function FluidGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
     nx, ny, nz = cfg.n_cells
     is_fake_2d = (nz == 1)
     is_fake_1d = (ny == 1 && nz == 1)
@@ -56,12 +56,12 @@ function FLXGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Abst
 
     nlev = Int(AMReX.finest_level(amr)) + 1
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    grid = FLXGrid(cfg, amr, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
+    grid = FluidGrid(cfg, amr, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
 
-function FLXGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
+function FluidGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
     nx, ny, nz = cfg.n_cells
     is_fake_2d = (nz == 1)
     is_fake_1d = (ny == 1 && nz == 1)
@@ -69,7 +69,7 @@ function FLXGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes::
     active_dirs = (nx > 1, ny > 1, nz > 1)
     nlev = Int(AMReX.finest_level(amr)) + 1
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    grid = FLXGrid(cfg, amr, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
+    grid = FluidGrid(cfg, amr, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
@@ -95,37 +95,37 @@ function _register_static_refine_shapes!(amr::AMReX.JlAmrCore, shapes::Vector{Ab
     return nothing
 end
 
-# Grid accessors (matching FLEKS.jl naming)
-@inline AMReX.finest_level(g::FLXGrid)::Int = Int(AMReX.finest_level(g.amr))
-@inline AMReX.max_level(g::FLXGrid)::Int = Int(AMReX.max_level(g.amr))
-@inline n_levels(g::FLXGrid)::Int = AMReX.finest_level(g) + 1
-@inline AMReX.geometry(g::FLXGrid, lev::Int = 0) = AMReX.geometry(g.amr, Int32(lev))
-@inline AMReX.box_array(g::FLXGrid, lev::Int = 0) = AMReX.box_array(g.amr, Int32(lev))
-@inline AMReX.dist_map(g::FLXGrid, lev::Int = 0) = AMReX.dist_map(g.amr, Int32(lev))
-@inline AMReX.cell_size(g::FLXGrid, lev::Int = 0) = AMReX.cell_sizes(AMReX.geometry(g, lev))
-@inline AMReX.inv_cell_size(g::FLXGrid, lev::Int = 0) = AMReX.inv_cell_sizes(AMReX.geometry(g, lev))
-@inline AMReX.prob_lo(g::FLXGrid, lev::Int = 0) = AMReX.prob_lo_tuple(AMReX.geometry(g, lev))
-@inline AMReX.prob_hi(g::FLXGrid, lev::Int = 0) = AMReX.prob_hi_tuple(AMReX.geometry(g, lev))
-@inline AMReX.ref_ratio_tuple(g::FLXGrid, lev::Int = 0) = AMReX.ref_ratio_tuple(g.amr, Int32(lev))
+# Grid accessors (matching LingXiaoPIC.jl naming)
+@inline AMReX.finest_level(g::FluidGrid)::Int = Int(AMReX.finest_level(g.amr))
+@inline AMReX.max_level(g::FluidGrid)::Int = Int(AMReX.max_level(g.amr))
+@inline n_levels(g::FluidGrid)::Int = AMReX.finest_level(g) + 1
+@inline AMReX.geometry(g::FluidGrid, lev::Int = 0) = AMReX.geometry(g.amr, Int32(lev))
+@inline AMReX.box_array(g::FluidGrid, lev::Int = 0) = AMReX.box_array(g.amr, Int32(lev))
+@inline AMReX.dist_map(g::FluidGrid, lev::Int = 0) = AMReX.dist_map(g.amr, Int32(lev))
+@inline AMReX.cell_size(g::FluidGrid, lev::Int = 0) = AMReX.cell_sizes(AMReX.geometry(g, lev))
+@inline AMReX.inv_cell_size(g::FluidGrid, lev::Int = 0) = AMReX.inv_cell_sizes(AMReX.geometry(g, lev))
+@inline AMReX.prob_lo(g::FluidGrid, lev::Int = 0) = AMReX.prob_lo_tuple(AMReX.geometry(g, lev))
+@inline AMReX.prob_hi(g::FluidGrid, lev::Int = 0) = AMReX.prob_hi_tuple(AMReX.geometry(g, lev))
+@inline AMReX.ref_ratio_tuple(g::FluidGrid, lev::Int = 0) = AMReX.ref_ratio_tuple(g.amr, Int32(lev))
 
 """
-    face_box_array(g::FLXGrid, lev::Int, dir::Int) -> JlBoxArrayAllocated
+    face_box_array(g::FluidGrid, lev::Int, dir::Int) -> JlBoxArrayAllocated
 
 Return the face-centered `BoxArray` for level `lev` and direction `dir ∈ (1, 2, 3)`.
 """
-@inline function face_box_array(g::FLXGrid, lev::Int, dir::Int)
+@inline function face_box_array(g::FluidGrid, lev::Int, dir::Int)
     dirs = (dir == 1, dir == 2, dir == 3)
     return AMReX.nodal_box_array(AMReX.box_array(g, lev); dirs = dirs)
 end
 
-@inline function cell_volume(g::FLXGrid, lev::Int = 0)::Float64
+@inline function cell_volume(g::FluidGrid, lev::Int = 0)::Float64
     dx = AMReX.cell_size(g, lev)
     g.is_fake_1d && return dx[1]
     g.is_fake_2d && return dx[1] * dx[2]
     return dx[1] * dx[2] * dx[3]
 end
 
-@inline inv_cell_volume(g::FLXGrid, lev::Int = 0)::Float64 = 1.0 / cell_volume(g, lev)
+@inline inv_cell_volume(g::FluidGrid, lev::Int = 0)::Float64 = 1.0 / cell_volume(g, lev)
 
 @inline function cell_center(plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, i::Int, j::Int, k::Int)::NTuple{3, Float64}
     return (
@@ -136,7 +136,7 @@ end
 end
 
 function allocate_cell_mf(
-        g::FLXGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost;
+        g::FluidGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost;
         init_val::Float64 = 0.0,
     )::AMReX.JlMultiFabAllocated
     mf = AMReX.MultiFab(AMReX.box_array(g, lev), AMReX.dist_map(g, lev), ncomp, nghost)
@@ -145,7 +145,7 @@ function allocate_cell_mf(
 end
 
 function allocate_face_mf(
-        g::FLXGrid, lev::Int, dir::Int, ncomp::Int, nghost::Int = 0;
+        g::FluidGrid, lev::Int, dir::Int, ncomp::Int, nghost::Int = 0;
         init_val::Float64 = 0.0,
     )::AMReX.JlMultiFabAllocated
     fba = face_box_array(g, lev, dir)
@@ -155,7 +155,7 @@ function allocate_face_mf(
 end
 
 function allocate_cell_imf(
-        g::FLXGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost;
+        g::FluidGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost;
         init_val::Int32 = Int32(0),
     )::AMReX.JliMultiFabAllocated
     imf = AMReX.iMultiFab(AMReX.box_array(g, lev), AMReX.dist_map(g, lev), ncomp, nghost)
@@ -163,7 +163,7 @@ function allocate_cell_imf(
     return imf
 end
 
-function rebuild_status_masks!(g::FLXGrid)
+function rebuild_status_masks!(g::FluidGrid)
     nlev = n_levels(g)
     resize!(g.cell_status, nlev)
     ng = g.config.n_ghost
@@ -177,7 +177,7 @@ function rebuild_status_masks!(g::FLXGrid)
     return nothing
 end
 
-function update_cell_status!(g::FLXGrid, lev::Int)
+function update_cell_status!(g::FluidGrid, lev::Int)
     cs = g.cell_status[lev + 1]
     geom = AMReX.geometry(g, lev)
     dom = AMReX.domain(geom)
@@ -229,7 +229,7 @@ function update_cell_status!(g::FLXGrid, lev::Int)
     return nothing
 end
 
-function mark_refined_cells!(g::FLXGrid)
+function mark_refined_cells!(g::FluidGrid)
     nlev = n_levels(g)
     for lev in 0:(nlev - 2)
         cs = g.cell_status[lev + 1]

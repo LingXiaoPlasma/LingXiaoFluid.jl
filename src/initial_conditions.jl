@@ -1,4 +1,4 @@
-# Preset initial conditions for FLX.jl (mirroring FLEKS.jl initial_conditions.jl & FLX InitialState.h)
+# Preset initial conditions for LingXiaoFluid.jl (mirroring LingXiaoPIC.jl initial_conditions.jl & FLX InitialState.h)
 
 abstract type AbstractInitialCondition end
 

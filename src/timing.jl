@@ -1,11 +1,11 @@
-# Hierarchical Performance Profiling via TimerOutputs.jl (matching FLEKS.jl src/timing.jl)
+# Hierarchical Performance Profiling via TimerOutputs.jl (matching LingXiaoPIC.jl src/timing.jl)
 
 import TimerOutputs: get_timer, reset_timer!, print_timer
 
 """
     AbstractTimedObject
 
-Supertype for FLX.jl solver objects carrying a `TimerOutput` field (`timer`).
+Supertype for LingXiaoFluid.jl solver objects carrying a `TimerOutput` field (`timer`).
 """
 abstract type AbstractTimedObject end
 

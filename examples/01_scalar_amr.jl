@@ -1,10 +1,10 @@
 # # 2D Scalar Advection with Adaptive Mesh Refinement & Subcycling
 #
 # Demonstrates multi-level AMR with Berger-Oliger level subcycling (`YAFluxRegister`)
-# and exact mass conservation in `FLX.jl`.
+# and exact mass conservation in `LingXiaoFluid.jl`.
 
 using AMReX
-using FLX
+using LingXiaoFluid
 
 AMReX.amrex_init(false)
 try
@@ -17,7 +17,7 @@ try
         max_grid_size = 16,
     )
     shapes = AbstractGeoShape[BoxShape((0.25, 0.25, -1.0), (0.75, 0.75, 2.0))]
-    grid = FLXGrid(gcfg; refine_shapes = shapes)
+    grid = FluidGrid(gcfg; refine_shapes = shapes)
     phys = ScalarPhysics(velocity = (1.0, 0.5, 0.0))
     scfg = SolverConfig(n_order = 2, limiter = LIMITER_MC3, cfl = 0.4, use_subcycling = true)
     solver = FluidSolver(grid, phys; solver_cfg = scfg)

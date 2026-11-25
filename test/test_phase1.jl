@@ -1,4 +1,4 @@
-@testset "Phase 1: Bitmasks, Units, Equation Traits & FLXGrid" begin
+@testset "Phase 1: Bitmasks, Units, Equation Traits & FluidGrid" begin
     @testset "Bit status flags (FLEKS/FLX parity)" begin
         @test Bit.iLevBny_ == Int32(0)
         @test Bit.iDomainBny_ == Int32(1)
@@ -49,7 +49,7 @@
         @test length(var_names(SixMomentEq{2})) == nvar(SixMomentEq{2})
     end
 
-    @testset "FLXGrid 2D AMR & Body Mask" begin
+    @testset "FluidGrid 2D AMR & Body Mask" begin
         cfg = GridConfig(
             n_cells = (16, 16, 1),
             prob_lo = (-4.0, -4.0, 0.0),
@@ -62,7 +62,7 @@
             body_radius = 1.0,
         )
         shapes = AbstractGeoShape[BoxShape((-1.5, -1.5, -1.0), (1.5, 1.5, 2.0))]
-        grid = FLXGrid(cfg; refine_shapes = shapes)
+        grid = FluidGrid(cfg; refine_shapes = shapes)
         @test grid.is_fake_2d
         @test grid.ndim == 2
         @test n_levels(grid) == 2

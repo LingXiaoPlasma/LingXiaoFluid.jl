@@ -1,4 +1,4 @@
-# Compile-time Equation Traits for FLX.jl (mirroring FLX include/eq/*.h)
+# Compile-time Equation Traits for LingXiaoFluid.jl (mirroring FLX include/eq/*.h)
 #
 # In C++ FLX, selecting an equation module requires recompiling a separate binary via
 # `Config.pl -e=<Eq>`. In Julia, singleton types under `AbstractEquation` provide identical

@@ -1,4 +1,4 @@
-# Dynamic Adaptive Mesh Refinement (AMR) tagging and regridding for FLX.jl
+# Dynamic Adaptive Mesh Refinement (AMR) tagging and regridding for LingXiaoFluid.jl
 
 """
     regrid!(solver::FluidSolver{Eq}, time::Float64)

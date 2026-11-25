@@ -193,7 +193,7 @@ function write_idl_out(solver::FluidSolver{Eq}, filename::AbstractString; lev::I
     end
 
     open(filename, "w") do io
-        println(io, "FLX.jl $(eq_name(Eq))")
+        println(io, "LingXiaoFluid.jl $(eq_name(Eq))")
         @printf(io, "%10d %18.10e %4d %4d %4d\n", solver.step, solver.time, ndim, 0, nv)
         if ndim == 1
             @printf(io, "%10d\n", nx)
