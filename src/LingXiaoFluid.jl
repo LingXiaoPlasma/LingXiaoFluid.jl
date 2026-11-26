@@ -139,7 +139,7 @@ export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
             dx = (0.1, 0.1, 1.0)
             inv_dx = (10.0, 10.0, 1.0)
             for flx in (RusanovFlux(), HlldFlux())
-                for lim_w in (McLimiter(), Mc3Limiter())
+                for lim_w in (MinmodLimiter(), McLimiter(), Mc3Limiter())
                     _compute_fluxes_dir_fab!(
                         u_v, fx_v, 1:3, 1:2, 0:0, 1, plo, dx, phys, lim_w, flx, 1.2,
                         Val(nv_mhd), Val(nfc_mhd),
@@ -160,7 +160,8 @@ export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
 
         PhysT = typeof(phys)
         precompile(FluidGrid, (GridConfig,))
-        for LimT in (McLimiter, Mc3Limiter), FlxT in (RusanovFlux, HlldFlux)
+        precompile(Core.kwcall, (NamedTuple{(:solver_cfg,), Tuple{SolverConfig}}, Type{FluidSolver}, FluidGrid, PhysT))
+        for LimT in (MinmodLimiter, McLimiter, Mc3Limiter), FlxT in (RusanovFlux, HlldFlux)
             SolverT = FluidSolver{MhdEq, LimT, FlxT, PhysT, NormalizedUnits, Nothing}
             precompile(FluidSolver, (FluidGrid, PhysT))
             precompile(init_state!, (SolverT, OrszagTangIC))
@@ -174,6 +175,7 @@ export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
             precompile(compute_level_dt, (SolverT, Int))
             precompile(advance!, (SolverT, Float64))
             precompile(step!, (SolverT,))
+            precompile(Core.kwcall, (NamedTuple{(:dt,), Tuple{Float64}}, typeof(step!), SolverT))
         end
     end
 end
