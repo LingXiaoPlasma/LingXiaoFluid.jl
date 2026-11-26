@@ -166,7 +166,6 @@ end
 Write a BATS-R-US / FLX ASCII IDL `.out` file for level `lev` (readable by `Batsrus.jl` and `flekspy`).
 """
 function write_idl_out(solver::FluidSolver{Eq}, filename::AbstractString; lev::Int = 0) where {Eq}
-    AMReX.parallel_ioprocessor() || return filename
     geom = AMReX.geometry(solver.grid, lev)
     dom = AMReX.domain(geom)
     rx_d, ry_d, rz_d = AMReX.bounds(dom)
@@ -177,7 +176,7 @@ function write_idl_out(solver::FluidSolver{Eq}, filename::AbstractString; lev::I
     vnames = var_names(Eq)
     ndim = solver.grid.ndim
 
-    # Gather level data into a flat array (rank 0 single-rank or local copy)
+    # Assemble local patches across all ranks and sum-reduce to global array
     data = zeros(Float64, nx, ny, nz, nv)
     mf = solver.state_new[lev + 1]
     AMReX.each_fab(mf) do _, vbx, arr
@@ -191,6 +190,8 @@ function write_idl_out(solver::FluidSolver{Eq}, filename::AbstractString; lev::I
             end
         end
     end
+    AMReX.parallel_nprocs() > 1 && AMReX.parallel_reduce_sum_real_vec!(vec(data))
+    AMReX.parallel_ioprocessor() || return filename
 
     open(filename, "w") do io
         println(io, "LingXiaoFluid.jl $(eq_name(Eq))")

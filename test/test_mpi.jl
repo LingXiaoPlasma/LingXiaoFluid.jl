@@ -32,6 +32,26 @@ try
             println("MPI ($nprocs ranks) PASSED: mass=$(t1.mass), E=$(t1.total_energy)")
         end
     end
+
+    AMReX.parallel_barrier()
+    outdir = joinpath(tempdir(), "lingxiaofluid_mpi_idl_$(AMReX.parallel_nprocs())")
+    outpath = joinpath(outdir, "ot.out")
+    if rank == 0
+        mkpath(outdir)
+    end
+    AMReX.parallel_barrier()
+    write_idl_out(solver, outpath; lev = 0)
+    AMReX.parallel_barrier()
+    if rank == 0
+        @testset "MPI ($nprocs ranks) write_idl_out completeness" begin
+            lines = readlines(outpath)
+            @test length(lines) == 4 + 32 * 32
+            rhos = [parse(Float64, split(l)[3]) for l in lines[5:end]]
+            @test all(>(0.0), rhos)
+        end
+        rm(outdir; recursive = true, force = true)
+    end
+    AMReX.parallel_barrier()
 finally
     GC.gc()
     AMReX.amrex_finalize()

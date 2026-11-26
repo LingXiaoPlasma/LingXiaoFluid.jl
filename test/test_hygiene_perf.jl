@@ -7,7 +7,7 @@ using Aqua
         piracies = false,
         stale_deps = false,
         persistent_tasks = false,
-        deps_compat = (check_extras = false, ignore = [:AMReX, :LinearAlgebra, :Printf]),
+        deps_compat = (check_extras = false,),
     )
     own_piracies = filter(Aqua.Piracy.hunt(LingXiaoFluid)) do m
         !occursin("CxxWrap", string(m.sig))

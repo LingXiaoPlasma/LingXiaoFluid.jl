@@ -41,12 +41,12 @@
         @test @inferred(nvar(MultiIonPeEq)) == 14
         @test @inferred(nvar(ThreeIonFluidPeEq)) == 19
         @test @inferred(nvar(FiveMomentEq{2})) == 18
-        @test @inferred(nvar(SixMomentEq{2})) == 20
+        @test @inferred(nvar(LingXiaoFluid.SixMomentEq{2})) == 20
 
         @test length(var_names(MhdEq)) == nvar(MhdEq)
         @test length(var_names(MhdHypPeEq)) == nvar(MhdHypPeEq)
         @test length(var_names(ThreeIonFluidPeEq)) == nvar(ThreeIonFluidPeEq)
-        @test length(var_names(SixMomentEq{2})) == nvar(SixMomentEq{2})
+        @test length(var_names(LingXiaoFluid.SixMomentEq{2})) == nvar(LingXiaoFluid.SixMomentEq{2})
     end
 
     @testset "FluidGrid 2D AMR & Body Mask" begin

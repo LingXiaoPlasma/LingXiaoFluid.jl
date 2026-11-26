@@ -57,7 +57,7 @@ export AbstractEquation, AbstractSingleFluidMhd
 export ScalarEq, MhdEq, MhdHypEq, MhdPeEq, MhdHypPeEq, MhdAnisoPEq
 export MhdMultiSpeciesEq, MhdHpOpEq
 export MultiIonEq, MultiIon2Eq, MultiIonPeEq, ThreeIonFluidPeEq
-export FiveMomentEq, SixMomentEq
+export FiveMomentEq
 export eq_name, nvar, nflux, nfluid, nspecies, use_b, use_hyp, use_pe, use_aniso, var_names
 export iRho, iSp0, iRhoUx, iRhoUy, iRhoUz, iBx, iBy, iBz, iP, iHyp, iPe, iPpar, iEnergy
 export iFluidRho, iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidPpar
