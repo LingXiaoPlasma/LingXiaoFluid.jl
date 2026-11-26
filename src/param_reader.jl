@@ -102,9 +102,11 @@ function read_param_in(filename::AbstractString)::ParamConfig
             bcs[i] = _parse_bc_str(cmds["#OUTERBOUNDARY"][i])
         end
     end
-    is_per = (bcs[1] == BC_PERIODIC && bcs[2] == BC_PERIODIC,
-              bcs[3] == BC_PERIODIC && bcs[4] == BC_PERIODIC,
-              bcs[5] == BC_PERIODIC && bcs[6] == BC_PERIODIC)
+    is_per = (
+        bcs[1] == BC_PERIODIC && bcs[2] == BC_PERIODIC,
+        bcs[3] == BC_PERIODIC && bcs[4] == BC_PERIODIC,
+        bcs[5] == BC_PERIODIC && bcs[6] == BC_PERIODIC,
+    )
 
     n_order = 2; flux = FLUX_RUSANOV; limiter = LIMITER_MC; beta = 1.2
     if haskey(cmds, "#SCHEME") && length(cmds["#SCHEME"]) >= 2
@@ -127,7 +129,7 @@ function read_param_in(filename::AbstractString)::ParamConfig
     gamma = haskey(cmds, "#GAMMA") ? parse(Float64, cmds["#GAMMA"][1]) : 5.0 / 3.0
     use_boris_simple = haskey(cmds, "#BORISSIMPLE") ? _parse_bool_str(cmds["#BORISSIMPLE"][1]) : false
     c_light_factor = (haskey(cmds, "#BORISSIMPLE") && length(cmds["#BORISSIMPLE"]) >= 2) ?
-                     parse(Float64, cmds["#BORISSIMPLE"][2]) : 1.0
+        parse(Float64, cmds["#BORISSIMPLE"][2]) : 1.0
 
     t_max = Inf
     n_step_max = typemax(Int)

@@ -4,15 +4,17 @@
         phys = MultiIonPhysics(MultiIonPeEq; mass_ion = (1.0, 16.0), charge_ion = (1.0, 1.0), collision_rate = 0.05)
         scfg = SolverConfig(n_order = 2, flux = FLUX_RUSANOV, limiter = LIMITER_MC, n_stage = 2, is_half_step = true, cfl = 0.4)
         solver = FluidSolver(grid, phys; solver_cfg = scfg)
-        init_state!(solver, (x, y, z) -> begin
-            s = 0.05 * sin(2π * x)
-            SVector{14, Float64}(
-                0.8, 0.1, s, 0.0, 0.2,
-                0.2, 0.1, -s, 0.0, 0.05,
-                1.0, s, 0.0,
-                0.15,
-            )
-        end)
+        init_state!(
+            solver, (x, y, z) -> begin
+                s = 0.05 * sin(2π * x)
+                SVector{14, Float64}(
+                    0.8, 0.1, s, 0.0, 0.2,
+                    0.2, 0.1, -s, 0.0, 0.05,
+                    1.0, s, 0.0,
+                    0.15,
+                )
+            end
+        )
         m0 = compute_totals(solver).mass
         run!(solver; max_steps = 6)
         m1 = compute_totals(solver).mass
@@ -24,17 +26,19 @@
         phys = FiveMomentPhysics(FiveMomentEq{2}; q_over_m = (1.0, -25.0), c_light = 5.0)
         scfg = SolverConfig(n_order = 2, flux = FLUX_RUSANOV, limiter = LIMITER_MINMOD, n_stage = 2, is_half_step = true, cfl = 0.4)
         solver = FluidSolver(grid, phys; solver_cfg = scfg)
-        init_state!(solver, (x, y, z) -> begin
-            ey = 0.05 * sin(2π * x)
-            bz = 0.05 * sin(2π * x) / 5.0
-            SVector{18, Float64}(
-                1.0, 0.0, 0.0, 0.0, 0.1,
-                0.04, 0.0, 0.0, 0.0, 0.1,
-                0.0, 0.0, bz,
-                0.0, ey, 0.0,
-                0.0, 0.0,
-            )
-        end)
+        init_state!(
+            solver, (x, y, z) -> begin
+                ey = 0.05 * sin(2π * x)
+                bz = 0.05 * sin(2π * x) / 5.0
+                SVector{18, Float64}(
+                    1.0, 0.0, 0.0, 0.0, 0.1,
+                    0.04, 0.0, 0.0, 0.0, 0.1,
+                    0.0, 0.0, bz,
+                    0.0, ey, 0.0,
+                    0.0, 0.0,
+                )
+            end
+        )
         m0 = compute_totals(solver).mass
         run!(solver; max_steps = 6)
         m1 = compute_totals(solver).mass

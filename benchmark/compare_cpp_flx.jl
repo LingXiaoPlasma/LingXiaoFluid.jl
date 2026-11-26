@@ -17,7 +17,7 @@ using TimerOutputs
 
 function run_mag_bench(; nsteps::Int = 30, n_cells::NTuple{3, Int} = (128, 64, 64), max_grid_size::Int = 16)
     AMReX.amrex_init(false)
-    try
+    return try
         rank = Int(AMReX.parallel_myproc())
         nprocs = Int(AMReX.parallel_nprocs())
         total_cells = n_cells[1] * n_cells[2] * n_cells[3]

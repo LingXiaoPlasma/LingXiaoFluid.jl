@@ -257,7 +257,7 @@ end
 
         work = phys.q_over_m[f] * (mx_n * ex_n + my_n * ey_n + mz_n * ez_n)
         e_base = phys.inv_gamma_m1[f] * base[ip] +
-                 0.5 * (base[imx]^2 + base[imy]^2 + base[imz]^2) / max(1.0e-30, base[ir])
+            0.5 * (base[imx]^2 + base[imy]^2 + base[imz]^2) / max(1.0e-30, base[ir])
         e_new = e_base + dt * (R[NV + f] + work)
         p_n = phys.gamma_m1[f] * (e_new - 0.5 * (mx_n^2 + my_n^2 + mz_n^2) / rho_n)
         if !(p_n > 0.0)

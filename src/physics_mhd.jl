@@ -218,10 +218,10 @@ end
         fast2 = sound2 + alfven2
         term = fast2 * fast2 + 4.0 * (
             (pperp * inv_rho)^2 * bn_inv_b2 * (1.0 - bn_inv_b2) -
-            3.0 * ppar * pperp * inv_rho * inv_rho * bn_inv_b2 * (2.0 - bn_inv_b2) +
-            3.0 * ppar * ppar * (inv_rho * bn_inv_b2)^2 -
-            (3.0 * ppar + gamma_pe) * inv_rho * alfven2_n +
-            gamma_pe * inv_rho * inv_rho * (4.0 * ppar * bn_inv_b2 - 3.0 * ppar - pperp * bn_inv_b2) * bn_inv_b2
+                3.0 * ppar * pperp * inv_rho * inv_rho * bn_inv_b2 * (2.0 - bn_inv_b2) +
+                3.0 * ppar * ppar * (inv_rho * bn_inv_b2)^2 -
+                (3.0 * ppar + gamma_pe) * inv_rho * alfven2_n +
+                gamma_pe * inv_rho * inv_rho * (4.0 * ppar * bn_inv_b2 - 3.0 * ppar - pperp * bn_inv_b2) * bn_inv_b2
         )
         discr = sqrt(max(0.0, term))
     else
@@ -670,11 +670,11 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
     c_uavg = iuavg_face(phys)
 
     div_bn = (face_hi[1][c_bn] - face_lo[1][c_bn]) * inv_dx[1] +
-             (face_hi[2][c_bn] - face_lo[2][c_bn]) * inv_dx[2] +
-             (face_hi[3][c_bn] - face_lo[3][c_bn]) * inv_dx[3]
+        (face_hi[2][c_bn] - face_lo[2][c_bn]) * inv_dx[2] +
+        (face_hi[3][c_bn] - face_lo[3][c_bn]) * inv_dx[3]
     div_un = (face_hi[1][c_un] - face_lo[1][c_un]) * inv_dx[1] +
-             (face_hi[2][c_un] - face_lo[2][c_un]) * inv_dx[2] +
-             (face_hi[3][c_un] - face_lo[3][c_un]) * inv_dx[3]
+        (face_hi[2][c_un] - face_lo[2][c_un]) * inv_dx[2] +
+        (face_hi[3][c_un] - face_lo[3][c_un]) * inv_dx[3]
 
     is_conserv = !phys.use_non_conservative
 
@@ -686,14 +686,14 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
         if b_abs > 0.0
             bxu = fbx / b_abs; byu = fby / b_abs; bzu = fbz / b_abs
             b_dot_grad_ux = bxu * (face_hi[1][c_uavg] - face_lo[1][c_uavg]) * inv_dx[1] +
-                            byu * (face_hi[2][c_uavg] - face_lo[2][c_uavg]) * inv_dx[2] +
-                            bzu * (face_hi[3][c_uavg] - face_lo[3][c_uavg]) * inv_dx[3]
+                byu * (face_hi[2][c_uavg] - face_lo[2][c_uavg]) * inv_dx[2] +
+                bzu * (face_hi[3][c_uavg] - face_lo[3][c_uavg]) * inv_dx[3]
             b_dot_grad_uy = bxu * (face_hi[1][c_uavg + 1] - face_lo[1][c_uavg + 1]) * inv_dx[1] +
-                            byu * (face_hi[2][c_uavg + 1] - face_lo[2][c_uavg + 1]) * inv_dx[2] +
-                            bzu * (face_hi[3][c_uavg + 1] - face_lo[3][c_uavg + 1]) * inv_dx[3]
+                byu * (face_hi[2][c_uavg + 1] - face_lo[2][c_uavg + 1]) * inv_dx[2] +
+                bzu * (face_hi[3][c_uavg + 1] - face_lo[3][c_uavg + 1]) * inv_dx[3]
             b_dot_grad_uz = bxu * (face_hi[1][c_uavg + 2] - face_lo[1][c_uavg + 2]) * inv_dx[1] +
-                            byu * (face_hi[2][c_uavg + 2] - face_lo[2][c_uavg + 2]) * inv_dx[2] +
-                            bzu * (face_hi[3][c_uavg + 2] - face_lo[3][c_uavg + 2]) * inv_dx[3]
+                byu * (face_hi[2][c_uavg + 2] - face_lo[2][c_uavg + 2]) * inv_dx[2] +
+                bzu * (face_hi[3][c_uavg + 2] - face_lo[3][c_uavg + 2]) * inv_dx[3]
             bb_grad_u = bxu * b_dot_grad_ux + byu * b_dot_grad_uy + bzu * b_dot_grad_uz
             src[iPpar(Eq)] -= 2.0 * u[iPpar(Eq)] * bb_grad_u
             src[iP(Eq)] += (u[iP(Eq)] - u[iPpar(Eq)]) * bb_grad_u
@@ -747,11 +747,11 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
                 dB0zz = (face_hi[3][c_b0 + 2] - face_lo[3][c_b0 + 2]) * inv_dx[3]
                 div_b0 = dB0xx + dB0yy + dB0zz
                 curl_x = (face_hi[2][c_b0 + 2] - face_lo[2][c_b0 + 2]) * inv_dx[2] -
-                         (face_hi[3][c_b0 + 1] - face_lo[3][c_b0 + 1]) * inv_dx[3]
+                    (face_hi[3][c_b0 + 1] - face_lo[3][c_b0 + 1]) * inv_dx[3]
                 curl_y = (face_hi[3][c_b0] - face_lo[3][c_b0]) * inv_dx[3] -
-                         (face_hi[1][c_b0 + 2] - face_lo[1][c_b0 + 2]) * inv_dx[1]
+                    (face_hi[1][c_b0 + 2] - face_lo[1][c_b0 + 2]) * inv_dx[1]
                 curl_z = (face_hi[1][c_b0 + 1] - face_lo[1][c_b0 + 1]) * inv_dx[1] -
-                         (face_hi[2][c_b0] - face_lo[2][c_b0]) * inv_dx[2]
+                    (face_hi[2][c_b0] - face_lo[2][c_b0]) * inv_dx[2]
                 src[iRhoUx(Eq)] -= bx * div_b0 + (curl_y * bz - curl_z * by)
                 src[iRhoUy(Eq)] -= by * div_b0 + (curl_z * bx - curl_x * bz)
                 src[iRhoUz(Eq)] -= bz * div_b0 + (curl_x * by - curl_y * bx)
@@ -766,7 +766,7 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
         if phys.use_electron_entropy
             ne = u[iRho(Eq)] * phys.electron_per_mass
             src[iPe(Eq)] = src[iPe(Eq)] * ne^(-phys.gamma_e_m1) -
-                           phys.gamma_e_m1 * u[iPe(Eq)] * ne^(-phys.gamma_e) * (phys.electron_per_mass * src[iRho(Eq)])
+                phys.gamma_e_m1 * u[iPe(Eq)] * ne^(-phys.gamma_e) * (phys.electron_per_mass * src[iRho(Eq)])
         end
     end
 

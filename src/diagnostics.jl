@@ -171,8 +171,8 @@ function trace_field_line(
             pos[3] + (ds / 6.0) * (k1[3] + 2 * k2[3] + 2 * k3[3] + k4[3]),
         )
         in_dom = (plo[1] <= nxt[1] <= phi[1]) &&
-                 (solver.grid.is_fake_1d || (plo[2] <= nxt[2] <= phi[2])) &&
-                 (solver.grid.is_fake_2d || (plo[3] <= nxt[3] <= phi[3]))
+            (solver.grid.is_fake_1d || (plo[2] <= nxt[2] <= phi[2])) &&
+            (solver.grid.is_fake_2d || (plo[3] <= nxt[3] <= phi[3]))
         in_dom || break
         push!(pts, nxt)
         pos = nxt

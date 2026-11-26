@@ -7,13 +7,15 @@ using LingXiaoFluid
 
 AMReX.amrex_init(false)
 try
-    grid = FluidGrid(GridConfig(
-        n_cells = (64, 64, 1),
-        prob_lo = (0.0, 0.0, 0.0),
-        prob_hi = (1.0, 1.0, 1.0),
-        is_periodic = (true, true, true),
-        max_grid_size = 16,
-    ))
+    grid = FluidGrid(
+        GridConfig(
+            n_cells = (64, 64, 1),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (1.0, 1.0, 1.0),
+            is_periodic = (true, true, true),
+            max_grid_size = 16,
+        )
+    )
     phys = MhdPhysics(MhdEq; gamma = 5.0 / 3.0)
     scfg = SolverConfig(n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_MC3, n_stage = 2, is_half_step = true, cfl = 0.4)
     solver = FluidSolver(grid, phys; solver_cfg = scfg)

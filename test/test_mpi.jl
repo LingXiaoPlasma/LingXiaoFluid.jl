@@ -10,13 +10,15 @@ try
     rank = Int(AMReX.parallel_myproc())
     nprocs = Int(AMReX.parallel_nprocs())
 
-    grid = FluidGrid(GridConfig(
-        n_cells = (32, 32, 1),
-        prob_lo = (0.0, 0.0, 0.0),
-        prob_hi = (1.0, 1.0, 1.0),
-        is_periodic = (true, true, true),
-        max_grid_size = 8,
-    ))
+    grid = FluidGrid(
+        GridConfig(
+            n_cells = (32, 32, 1),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (1.0, 1.0, 1.0),
+            is_periodic = (true, true, true),
+            max_grid_size = 8,
+        )
+    )
     phys = MhdPhysics(MhdEq)
     scfg = SolverConfig(n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_MC3, n_stage = 2, is_half_step = true, cfl = 0.4)
     solver = FluidSolver(grid, phys; solver_cfg = scfg)
@@ -54,13 +56,15 @@ try
     AMReX.parallel_barrier()
 
     # 2-rank MPI semi-implicit resistivity GMRES using MPIDistVector
-    sgrid = FluidGrid(GridConfig(
-        n_cells = (32, 1, 1),
-        prob_lo = (0.0, 0.0, 0.0),
-        prob_hi = (1.0, 1.0, 1.0),
-        is_periodic = (true, true, true),
-        max_grid_size = 8,
-    ))
+    sgrid = FluidGrid(
+        GridConfig(
+            n_cells = (32, 1, 1),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (1.0, 1.0, 1.0),
+            is_periodic = (true, true, true),
+            max_grid_size = 8,
+        )
+    )
     sphys = MhdPhysics(MhdEq; eta_resist = 0.1)
     sscfg = SolverConfig(use_semi_implicit = true, semi_impl_coeff = 0.5, semi_tol = 1.0e-8)
     ssolver = FluidSolver(sgrid, sphys; solver_cfg = sscfg)

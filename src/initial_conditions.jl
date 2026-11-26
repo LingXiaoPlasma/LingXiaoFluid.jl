@@ -39,7 +39,7 @@ Base.@kwdef struct ShockTubeIC <: AbstractInitialCondition
 end
 
 function (ic::ShockTubeIC)(x::Float64, y::Float64, z::Float64)::SVector{8, Float64}
-    if ic.kind === :sod
+    return if ic.kind === :sod
         if x < ic.x0
             return SVector{8, Float64}(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
         else

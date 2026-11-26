@@ -215,8 +215,8 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Abstract
                         mx = c_arr[i, j, k, iRhoUx(Eq)]; my = c_arr[i, j, k, iRhoUy(Eq)]; mz = c_arr[i, j, k, iRhoUz(Eq)]
                         bx = c_arr[i, j, k, iBx(Eq)]; by = c_arr[i, j, k, iBy(Eq)]; bz = c_arr[i, j, k, iBz(Eq)]
                         e_int = c_arr[i, j, k, iEnergy(Eq)] -
-                                0.5 * (mx * mx + my * my + mz * mz) / rho -
-                                0.5 * (bx * bx + by * by + bz * bz)
+                            0.5 * (mx * mx + my * my + mz * mz) / rho -
+                            0.5 * (bx * bx + by * by + bz * bz)
                         if use_pe(Eq) && phys.use_electron_energy
                             e_int -= phys.inv_gamma_e_m1 * c_arr[i, j, k, iPe(Eq)]
                         end

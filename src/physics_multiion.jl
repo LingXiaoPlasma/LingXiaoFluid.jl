@@ -290,11 +290,11 @@ end
     ec_z = (jxb_z - gpe_z) * inv_ne
 
     div_bn = (face_hi[1][NFLX + 2] - face_lo[1][NFLX + 2]) * inv_dx[1] +
-             (face_hi[2][NFLX + 2] - face_lo[2][NFLX + 2]) * inv_dx[2] +
-             (face_hi[3][NFLX + 2] - face_lo[3][NFLX + 2]) * inv_dx[3]
+        (face_hi[2][NFLX + 2] - face_lo[2][NFLX + 2]) * inv_dx[2] +
+        (face_hi[3][NFLX + 2] - face_lo[3][NFLX + 2]) * inv_dx[3]
     div_up = (face_hi[1][NFLX + 3] - face_lo[1][NFLX + 3]) * inv_dx[1] +
-             (face_hi[2][NFLX + 3] - face_lo[2][NFLX + 3]) * inv_dx[2] +
-             (face_hi[3][NFLX + 3] - face_lo[3][NFLX + 3]) * inv_dx[3]
+        (face_hi[2][NFLX + 3] - face_lo[2][NFLX + 3]) * inv_dx[2] +
+        (face_hi[3][NFLX + 3] - face_lo[3][NFLX + 3]) * inv_dx[3]
 
     add_old = add_to_old_state(stage)
     base = add_old ? u0 : u
@@ -346,7 +346,7 @@ end
         mz_n = base[imz] + dt * (R[imz] + fz)
 
         e_base = phys.inv_gamma_m1[f] * base[ip] +
-                 0.5 * (base[imx]^2 + base[imy]^2 + base[imz]^2) / max(1.0e-30, base[ir])
+            0.5 * (base[imx]^2 + base[imy]^2 + base[imz]^2) / max(1.0e-30, base[ir])
         e_new = e_base + dt * (R[NV + f] + s_en)
         p_n = phys.gamma_m1[f] * (e_new - 0.5 * (mx_n^2 + my_n^2 + mz_n^2) / rho_n)
         if !(p_n > 0.0)
