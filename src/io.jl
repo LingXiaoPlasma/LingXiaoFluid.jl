@@ -143,20 +143,7 @@ Write an AMReX single-level or multi-level plotfile for `state_new`.
 """
 function AMReX.write_plotfile(solver::FluidSolver{Eq}, dirname::AbstractString) where {Eq}
     vnames = collect(String, var_names(Eq))
-    nlev = n_levels(solver.grid)
-    geoms = [AMReX.geometry(solver.grid, l) for l in 0:(nlev - 1)]
-    if nlev == 1
-        AMReX.write_plotfile(
-            String(dirname), solver.state_new[1], geoms[1];
-            varnames = vnames, time = solver.time, step = solver.step,
-        )
-    else
-        rrs = [AMReX.ref_ratio_tuple(solver.grid, l) for l in 0:(nlev - 2)]
-        AMReX.write_plotfile(
-            String(dirname), solver.state_new, geoms;
-            varnames = vnames, time = solver.time, step = solver.step, ref_ratio = rrs,
-        )
-    end
+    write_amrex_plotfile(String(dirname), solver.state_new, vnames, solver.grid, solver.time, solver.step)
     return dirname
 end
 
@@ -166,73 +153,17 @@ end
 Write a BATS-R-US / FLX ASCII IDL `.out` file for level `lev` (readable by `Batsrus.jl` and `flekspy`).
 """
 function write_idl_out(solver::FluidSolver{Eq}, filename::AbstractString; lev::Int = 0) where {Eq}
-    geom = AMReX.geometry(solver.grid, lev)
-    dom = AMReX.domain(geom)
-    rx_d, ry_d, rz_d = AMReX.bounds(dom)
-    nx, ny, nz = length(rx_d), length(ry_d), length(rz_d)
-    plo = AMReX.prob_lo(solver.grid, lev)
-    dx = AMReX.cell_size(solver.grid, lev)
-    nv = nvar(Eq)
-    vnames = var_names(Eq)
-    ndim = solver.grid.ndim
-
-    # Assemble local patches across all ranks and sum-reduce to global array
-    data = zeros(Float64, nx, ny, nz, nv)
-    mf = solver.state_new[lev + 1]
-    AMReX.each_fab(mf) do _, vbx, arr
-        rx, ry, rz = AMReX.bounds(vbx)
-        @inbounds for k in rz, j in ry, i in rx
-            ii = i - first(rx_d) + 1
-            jj = j - first(ry_d) + 1
-            kk = k - first(rz_d) + 1
-            for n in 1:nv
-                data[ii, jj, kk, n] = arr[i, j, k, n]
-            end
-        end
-    end
-    AMReX.parallel_nprocs() > 1 && AMReX.parallel_reduce_sum_real_vec!(vec(data))
-    AMReX.parallel_ioprocessor() || return filename
-
-    open(filename, "w") do io
-        println(io, "LingXiaoFluid.jl $(eq_name(Eq))")
-        @printf(io, "%10d %18.10e %4d %4d %4d\n", solver.step, solver.time, ndim, 0, nv)
-        if ndim == 1
-            @printf(io, "%10d\n", nx)
-            println(io, "x " * join(vnames, " "))
-            for i in 1:nx
-                xc = plo[1] + (i - 0.5) * dx[1]
-                @printf(io, "%18.10e", xc)
-                for n in 1:nv
-                    @printf(io, " %18.10e", data[i, 1, 1, n])
-                end
-                println(io)
-            end
-        elseif ndim == 2
-            @printf(io, "%10d %10d\n", nx, ny)
-            println(io, "x y " * join(vnames, " "))
-            for j in 1:ny, i in 1:nx
-                xc = plo[1] + (i - 0.5) * dx[1]
-                yc = plo[2] + (j - 0.5) * dx[2]
-                @printf(io, "%18.10e %18.10e", xc, yc)
-                for n in 1:nv
-                    @printf(io, " %18.10e", data[i, j, 1, n])
-                end
-                println(io)
-            end
-        else
-            @printf(io, "%10d %10d %10d\n", nx, ny, nz)
-            println(io, "x y z " * join(vnames, " "))
-            for k in 1:nz, j in 1:ny, i in 1:nx
-                xc = plo[1] + (i - 0.5) * dx[1]
-                yc = plo[2] + (j - 0.5) * dx[2]
-                zc = plo[3] + (k - 0.5) * dx[3]
-                @printf(io, "%18.10e %18.10e %18.10e", xc, yc, zc)
-                for n in 1:nv
-                    @printf(io, " %18.10e", data[i, j, k, n])
-                end
-                println(io)
-            end
-        end
-    end
+    vnames = collect(String, var_names(Eq))
+    LingXiaoIO.write_amrex_swmf_out(
+        String(filename),
+        solver.state_new[lev + 1],
+        AMReX.geometry(solver.grid, lev),
+        vnames;
+        step = solver.step,
+        time = solver.time,
+        active_dims = solver.grid.ndim,
+        format = :ascii,
+        headline = "LingXiaoFluid.jl $(eq_name(Eq))",
+    )
     return filename
 end

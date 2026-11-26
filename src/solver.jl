@@ -32,6 +32,7 @@ mutable struct FluidSolver{
     state_old::Vector{AMReX.JlMultiFabAllocated}
     fluxes::Vector{NTuple{3, AMReX.JlMultiFabAllocated}}
     flux_regs::Vector{AMReX.JlYAFluxRegisterAllocated}
+    scratch_pool::ScratchMultiFabPool
     # Time bookkeeping
     time::Float64
     dt::Float64
@@ -41,6 +42,11 @@ mutable struct FluidSolver{
     # Profiling
     timer::TimerOutput
 end
+
+@inline LingXiaoBase.simulation_time(s::FluidSolver) = s.time
+@inline LingXiaoBase.simulation_step(s::FluidSolver) = s.step
+@inline LingXiaoBase.grid(s::FluidSolver) = s.grid
+@inline LingXiaoBase.units(s::FluidSolver) = s.units
 
 function FluidSolver(
         grid::FluidGrid, phys::Phys;
@@ -77,7 +83,7 @@ function FluidSolver(
 
     return FluidSolver{Eq, typeof(lim), typeof(flx), Phys, U}(
         grid, phys, lim, flx, solver_cfg, amr_cfg, bc_cfg, units, vary_bc_fn,
-        state_new, state_old, fluxes, flux_regs,
+        state_new, state_old, fluxes, flux_regs, ScratchMultiFabPool(),
         0.0, 0.0, 0, zeros(Float64, nlev), zeros(Float64, nlev),
         TimerOutput(),
     )
@@ -622,7 +628,7 @@ end
 
 Compute CFL `dt` (unless provided), advance one time step, and optionally trigger adaptive regridding.
 """
-function step!(solver::FluidSolver; dt::Union{Nothing, Float64} = nothing)::Float64
+function LingXiaoBase.step!(solver::FluidSolver; dt::Union{Nothing, Float64} = nothing)::Float64
     dt_use = dt === nothing ? compute_dt(solver) : dt
     solver.dt = dt_use
     advance!(solver, dt_use)

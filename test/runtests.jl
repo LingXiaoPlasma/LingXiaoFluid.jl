@@ -1,6 +1,5 @@
 using Test
 using LinearAlgebra
-using OffsetArrays
 using StaticArrays
 using TimerOutputs
 using AMReX

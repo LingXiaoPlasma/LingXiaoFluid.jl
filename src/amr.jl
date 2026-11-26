@@ -81,6 +81,7 @@ function regrid!(solver::FluidSolver{Eq}, time::Float64) where {Eq}
         end
 
         AMReX.regrid_levels!(grid.amr, 0, time)
+        invalidate_scratch_pool!(solver.scratch_pool)
         rebuild_status_masks!(grid)
 
         new_nlev = n_levels(grid)

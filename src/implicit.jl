@@ -36,7 +36,7 @@ function advance_implicit!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
         end
         n_dof = n_cells * nv
 
-        function pack_state!(vec::Vector{Float64}, mfs)
+        function pack_state!(vec::AbstractVector{Float64}, mfs)
             idx = 0
             for lev in 0:(nlev - 1)
                 cs_mf = solver.grid.cell_status[lev + 1]
@@ -80,9 +80,9 @@ function advance_implicit!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
         # Evaluate spatial RHS R(U) via a single 1-stage explicit step with unit dt_probe
         dt_probe = 1.0e-8
         stage1 = StageInfo(1, 1, true, true)
-        u_probe = zeros(Float64, n_dof)
+        u_probe = MPIDistVector(zeros(Float64, n_dof))
 
-        function eval_rhs!(rhs_out::Vector{Float64}, u_vec::AbstractVector{Float64})
+        function eval_rhs!(rhs_out::AbstractVector{Float64}, u_vec::AbstractVector{Float64})
             unpack_state!(solver.state_new, u_vec)
             # Copy to state_old temporarily so update_cells! computes u_vec + dt_probe * R(u_vec)
             for lev in 0:(nlev - 1)
@@ -97,12 +97,12 @@ function advance_implicit!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
             return rhs_out
         end
 
-        u_old_vec = pack_state!(zeros(Float64, n_dof), solver.state_old)
+        u_old_vec = pack_state!(MPIDistVector(zeros(Float64, n_dof)), solver.state_old)
         u_cur = copy(u_old_vec)
-        r_cur = zeros(Float64, n_dof)
-        r_pert = zeros(Float64, n_dof)
-        u_pert = zeros(Float64, n_dof)
-        g_vec = zeros(Float64, n_dof)
+        r_cur = MPIDistVector(zeros(Float64, n_dof))
+        r_pert = MPIDistVector(zeros(Float64, n_dof))
+        u_pert = MPIDistVector(zeros(Float64, n_dof))
+        g_vec = MPIDistVector(zeros(Float64, n_dof))
 
         total_gmres = 0
         converged = true

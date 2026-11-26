@@ -7,23 +7,28 @@ of C++ `FLX` / BATS-R-US.
 """
 module LingXiaoFluid
 
-using AMReX
-using Krylov
-using LinearAlgebra
-using LinearOperators
-using OffsetArrays
+using AMReX: AMReX, write_plotfile
+using Krylov: Krylov
+using LinearAlgebra: I, norm
+using LinearOperators: LinearOperator
+using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, ScratchMultiFabPool, cell_center,
+    invalidate_scratch_pool!, n_levels, register_refine_shape!, with_scratch_mf!,
+    write_amrex_plotfile
+import LingXiaoAMReX: rebuild_status_masks!, update_cell_status!, mark_refined_cells!
+using LingXiaoBase: AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
+    AbstractPlasmaUnits, AbstractTimedObject, Bit, LingXiaoBase, contains_point, step!
+using LingXiaoIO: LingXiaoIO
+using LingXiaoPhysics: BoxShape, C_SI, E_SI, KB_SI, ME_SI, MP_SI, MU0_SI, ShellShape, SphereShape
 using PrecompileTools: @setup_workload, @compile_workload
-using Printf
-using StaticArrays
-using TimerOutputs
+using Printf: @printf
+using StaticArrays: MMatrix, MVector, SMatrix, SVector
+using TimerOutputs: TimerOutput, @timeit, get_timer, print_timer, reset_timer!
 import Unitful
 
-include("bit.jl")
 include("config.jl")
 include("units.jl")
 include("equations.jl")
 include("grid.jl")
-include("timing.jl")
 include("reconstruction.jl")
 include("fluxes.jl")
 include("physics_scalar.jl")

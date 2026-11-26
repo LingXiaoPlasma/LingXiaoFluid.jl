@@ -56,7 +56,7 @@ function read_solar_wind_file(filename::AbstractString, phys::MhdPhysics{MhdEq},
             ux = to_code(units, ux * Unitful.u"km/s", :velocity)
             uy = to_code(units, uy * Unitful.u"km/s", :velocity)
             uz = to_code(units, uz * Unitful.u"km/s", :velocity)
-            rho = to_code(units, rho * 1.0e6 * _MP_SI * Unitful.u"kg/m^3", :density)
+            rho = to_code(units, rho * 1.0e6 * MP_SI * Unitful.u"kg/m^3", :density)
             p = to_code(units, p * Unitful.u"Pa", :pressure)
         end
         w = SVector{8, Float64}(rho, ux, uy, uz, bx, by, bz, p)

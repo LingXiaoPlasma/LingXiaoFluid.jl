@@ -53,48 +53,6 @@ Numerical flux functions matching BATS-R-US / FLX `#SCHEME`:
 end
 
 """
-    AbstractGeoShape
-
-Geometric region descriptors for static mesh refinement, body masking, or Hall/Boris regions.
-"""
-abstract type AbstractGeoShape end
-
-struct BoxShape <: AbstractGeoShape
-    lo::NTuple{3, Float64}
-    hi::NTuple{3, Float64}
-end
-
-struct SphereShape <: AbstractGeoShape
-    center::NTuple{3, Float64}
-    radius::Float64
-end
-
-struct ShellShape <: AbstractGeoShape
-    center::NTuple{3, Float64}
-    r_inner::Float64
-    r_outer::Float64
-end
-
-@inline function contains_point(s::BoxShape, x::Float64, y::Float64, z::Float64)::Bool
-    return (s.lo[1] <= x <= s.hi[1]) && (s.lo[2] <= y <= s.hi[2]) && (s.lo[3] <= z <= s.hi[3])
-end
-
-@inline function contains_point(s::SphereShape, x::Float64, y::Float64, z::Float64)::Bool
-    dx = x - s.center[1]
-    dy = y - s.center[2]
-    dz = z - s.center[3]
-    return dx * dx + dy * dy + dz * dz <= s.radius * s.radius
-end
-
-@inline function contains_point(s::ShellShape, x::Float64, y::Float64, z::Float64)::Bool
-    dx = x - s.center[1]
-    dy = y - s.center[2]
-    dz = z - s.center[3]
-    r2 = dx * dx + dy * dy + dz * dz
-    return s.r_inner * s.r_inner <= r2 <= s.r_outer * s.r_outer
-end
-
-"""
     BCConfig
 
 Per-face outer boundary conditions `(xlo, xhi, ylo, yhi, zlo, zhi)`.

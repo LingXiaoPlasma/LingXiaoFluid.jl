@@ -3,12 +3,13 @@
 # Dimensional inputs given as `Unitful.Quantity` are converted once at setup to Float64
 # normalized code units. Inner solver kernels only operate on Float64.
 
-const _MP_SI = 1.67262192369e-27   # proton mass [kg]
-const _ME_SI = 9.1093837015e-31    # electron mass [kg]
-const _E_SI = 1.602176634e-19      # elementary charge [C]
-const _KB_SI = 1.380649e-23        # Boltzmann constant [J/K]
-const _C_SI = 2.99792458e8         # speed of light [m/s]
-const _MU0_SI = 4.0e-7 * pi        # vacuum permeability [H/m]
+# Physical SI constants imported from LingXiaoPhysics
+const _MP_SI = MP_SI
+const _ME_SI = ME_SI
+const _E_SI = E_SI
+const _KB_SI = KB_SI
+const _C_SI = C_SI
+const _MU0_SI = MU0_SI
 const _RE_SI = 6.371e6             # Earth radius [m]
 
 """
@@ -16,8 +17,9 @@ const _RE_SI = 6.371e6             # Earth radius [m]
 
 Supertype of unit systems converting between SI/planetary `Unitful.Quantity` inputs and
 normalized MHD code units (`NormalizedUnits`, `MhdUnits`, `PlanetaryMhdUnits`).
+Subtypes `LingXiaoBase.AbstractPlasmaUnits`.
 """
-abstract type AbstractUnitSystem end
+abstract type AbstractUnitSystem <: AbstractPlasmaUnits end
 
 """
     NormalizedUnits()

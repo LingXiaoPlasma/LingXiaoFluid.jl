@@ -10,7 +10,7 @@ maintaining cell-centered `cell_status` (`iMultiFab`) bitmasks across `0:finest_
 Supports 1D (`ny == 1 && nz == 1`), fake-2D (`nz == 1`), and full 3D grids, as well as
 wrapping an existing `AMReX.AmrCore` for native shared-grid coupling with `LingXiaoPIC.jl`.
 """
-mutable struct FluidGrid
+mutable struct FluidGrid <: AbstractAMReXGrid{3}
     config::GridConfig
     amr::AMReX.JlAmrCoreAllocated
     cell_status::Vector{AMReX.JliMultiFabAllocated}
@@ -76,21 +76,7 @@ end
 
 function _register_static_refine_shapes!(amr::AMReX.JlAmrCore, shapes::Vector{AbstractGeoShape})
     for s in shapes
-        if s isa BoxShape
-            AMReX.add_tag_box!(amr, s.lo[1], s.lo[2], s.lo[3], s.hi[1], s.hi[2], s.hi[3])
-        elseif s isa SphereShape
-            r = s.radius
-            AMReX.add_tag_box!(
-                amr, s.center[1] - r, s.center[2] - r, s.center[3] - r,
-                s.center[1] + r, s.center[2] + r, s.center[3] + r,
-            )
-        elseif s isa ShellShape
-            r = s.r_outer
-            AMReX.add_tag_box!(
-                amr, s.center[1] - r, s.center[2] - r, s.center[3] - r,
-                s.center[1] + r, s.center[2] + r, s.center[3] + r,
-            )
-        end
+        register_refine_shape!(amr, s)
     end
     return nothing
 end
@@ -98,7 +84,6 @@ end
 # Grid accessors (matching LingXiaoPIC.jl naming)
 @inline AMReX.finest_level(g::FluidGrid)::Int = Int(AMReX.finest_level(g.amr))
 @inline AMReX.max_level(g::FluidGrid)::Int = Int(AMReX.max_level(g.amr))
-@inline n_levels(g::FluidGrid)::Int = AMReX.finest_level(g) + 1
 @inline AMReX.geometry(g::FluidGrid, lev::Int = 0) = AMReX.geometry(g.amr, Int32(lev))
 @inline AMReX.box_array(g::FluidGrid, lev::Int = 0) = AMReX.box_array(g.amr, Int32(lev))
 @inline AMReX.dist_map(g::FluidGrid, lev::Int = 0) = AMReX.dist_map(g.amr, Int32(lev))
@@ -126,14 +111,6 @@ end
 end
 
 @inline inv_cell_volume(g::FluidGrid, lev::Int = 0)::Float64 = 1.0 / cell_volume(g, lev)
-
-@inline function cell_center(plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, i::Int, j::Int, k::Int)::NTuple{3, Float64}
-    return (
-        plo[1] + (i + 0.5) * dx[1],
-        plo[2] + (j + 0.5) * dx[2],
-        plo[3] + (k + 0.5) * dx[3],
-    )
-end
 
 function allocate_cell_mf(
         g::FluidGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost;

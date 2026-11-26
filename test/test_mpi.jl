@@ -52,6 +52,29 @@ try
         rm(outdir; recursive = true, force = true)
     end
     AMReX.parallel_barrier()
+
+    # 2-rank MPI semi-implicit resistivity GMRES using MPIDistVector
+    sgrid = FluidGrid(GridConfig(
+        n_cells = (32, 1, 1),
+        prob_lo = (0.0, 0.0, 0.0),
+        prob_hi = (1.0, 1.0, 1.0),
+        is_periodic = (true, true, true),
+        max_grid_size = 8,
+    ))
+    sphys = MhdPhysics(MhdEq; eta_resist = 0.1)
+    sscfg = SolverConfig(use_semi_implicit = true, semi_impl_coeff = 0.5, semi_tol = 1.0e-8)
+    ssolver = FluidSolver(sgrid, sphys; solver_cfg = sscfg)
+    init_state!(ssolver, (x, y, z) -> (1.0, 0.0, 0.0, 0.0, 0.0, sin(2π * x), 0.0, 1.0))
+    st0 = compute_totals(ssolver)
+    res = advance_semi_implicit_resistivity!(ssolver, 0.02)
+    st1 = compute_totals(ssolver)
+    if rank == 0
+        @testset "MPI ($nprocs ranks) semi-implicit resistivity MPIDistVector" begin
+            @test res.converged
+            @test st1.b_energy < st0.b_energy
+        end
+    end
+    AMReX.parallel_barrier()
 finally
     GC.gc()
     AMReX.amrex_finalize()
