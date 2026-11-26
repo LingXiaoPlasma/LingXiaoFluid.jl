@@ -13,6 +13,7 @@ wrapping an existing `AMReX.AmrCore` for native shared-grid coupling with `LingX
 mutable struct FluidGrid <: AbstractAMReXGrid{3}
     config::GridConfig
     amr::AMReX.JlAmrCoreAllocated
+    geoms::Vector{AMReX.JlGeometryAllocated}
     cell_status::Vector{AMReX.JliMultiFabAllocated}
     is_fake_1d::Bool
     is_fake_2d::Bool
@@ -55,8 +56,9 @@ function FluidGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Ab
     AMReX.init_from_scratch!(amr, 0.0)
 
     nlev = Int(AMReX.finest_level(amr)) + 1
+    geoms = cache_level_geometries(amr)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    grid = FluidGrid(cfg, amr, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
+    grid = FluidGrid(cfg, amr, geoms, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
@@ -68,8 +70,9 @@ function FluidGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes
     ndim = is_fake_1d ? 1 : (is_fake_2d ? 2 : 3)
     active_dirs = (nx > 1, ny > 1, nz > 1)
     nlev = Int(AMReX.finest_level(amr)) + 1
+    geoms = cache_level_geometries(amr)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    grid = FluidGrid(cfg, amr, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
+    grid = FluidGrid(cfg, amr, geoms, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
@@ -84,7 +87,7 @@ end
 # Grid accessors (matching LingXiaoPIC.jl naming)
 @inline AMReX.finest_level(g::FluidGrid)::Int = Int(AMReX.finest_level(g.amr))
 @inline AMReX.max_level(g::FluidGrid)::Int = Int(AMReX.max_level(g.amr))
-@inline AMReX.geometry(g::FluidGrid, lev::Int = 0) = AMReX.geometry(g.amr, Int32(lev))
+@inline AMReX.geometry(g::FluidGrid, lev::Int = 0) = g.geoms[lev + 1]
 @inline AMReX.box_array(g::FluidGrid, lev::Int = 0) = AMReX.box_array(g.amr, Int32(lev))
 @inline AMReX.dist_map(g::FluidGrid, lev::Int = 0) = AMReX.dist_map(g.amr, Int32(lev))
 @inline AMReX.cell_size(g::FluidGrid, lev::Int = 0) = AMReX.cell_sizes(AMReX.geometry(g, lev))

@@ -17,6 +17,7 @@ mutable struct FluidSolver{
         Flx <: AbstractFluxScheme,
         Phys <: AbstractPhysics{Eq},
         U <: AbstractUnitSystem,
+        VF,
     } <: AbstractTimedObject
     grid::FluidGrid
     phys::Phys
@@ -26,7 +27,7 @@ mutable struct FluidSolver{
     amr_cfg::AmrConfig
     bc_cfg::BCConfig
     units::U
-    vary_bc_fn::Any
+    vary_bc_fn::VF
     # Per-level MultiFabs (indexed 1:n_levels(grid))
     state_new::Vector{AMReX.JlMultiFabAllocated}
     state_old::Vector{AMReX.JlMultiFabAllocated}
@@ -81,7 +82,7 @@ function FluidSolver(
         push!(flux_regs, AMReX.YAFluxRegister(grid.amr, lev, nflux(Eq)))
     end
 
-    return FluidSolver{Eq, typeof(lim), typeof(flx), Phys, U}(
+    return FluidSolver{Eq, typeof(lim), typeof(flx), Phys, U, typeof(vary_bc_fn)}(
         grid, phys, lim, flx, solver_cfg, amr_cfg, bc_cfg, units, vary_bc_fn,
         state_new, state_old, fluxes, flux_regs, ScratchMultiFabPool(),
         0.0, 0.0, 0, zeros(Float64, nlev), zeros(Float64, nlev),
@@ -229,14 +230,15 @@ function _compute_fluxes_dir_fab!(
     return nothing
 end
 
-function compute_fluxes_level!(solver::FluidSolver{Eq, Lim, Flx, Phys}, lev::Int; force_first_order::Bool = false) where {Eq, Lim, Flx, Phys}
+function _compute_fluxes_level_typed!(
+        solver::FluidSolver{Eq, Lim, Flx, Phys}, lev::Int, lim_use::LimUse,
+    ) where {Eq, Lim, Flx, Phys, LimUse <: AbstractLimiter}
     u_mf = solver.state_new[lev + 1]
     plo = AMReX.prob_lo(solver.grid, lev)
     dx = AMReX.cell_size(solver.grid, lev)
     nv = Val(nvar(Eq))
     nfc = Val(nface_comp(solver.phys))
     beta = solver.solver_cfg.limiter_beta
-    lim_use = force_first_order ? FirstOrderLimiter() : solver.limiter
 
     for dir in 1:3
         f_mf = solver.fluxes[lev + 1][dir]
@@ -244,24 +246,24 @@ function compute_fluxes_level!(solver::FluidSolver{Eq, Lim, Flx, Phys}, lev::Int
             AMReX.set_val!(f_mf, 0.0)
             continue
         end
-        mfi = AMReX.JlMFIter(f_mf, false)
-        try
-            while AMReX.is_valid(mfi)
-                fbx = AMReX.valid_box(mfi)
-                rx, ry, rz = AMReX.bounds(fbx)
-                u_arr = AMReX.array4(u_mf, mfi)
-                f_arr = AMReX.array4(f_mf, mfi)
-                _compute_fluxes_dir_fab!(
-                    u_arr, f_arr, rx, ry, rz, dir, plo, dx,
-                    solver.phys, lim_use, solver.flux_scheme, beta, nv, nfc,
-                )
-                AMReX.next!(mfi)
-            end
-        finally
-            AMReX.close!(mfi)
+        AMReX.each_fab(f_mf) do mfi, fbx, f_arr
+            rx, ry, rz = AMReX.bounds(fbx)
+            u_arr = AMReX.array4(u_mf, mfi)
+            _compute_fluxes_dir_fab!(
+                u_arr, f_arr, rx, ry, rz, dir, plo, dx,
+                solver.phys, lim_use, solver.flux_scheme, beta, nv, nfc,
+            )
         end
     end
     return nothing
+end
+
+function compute_fluxes_level!(solver::FluidSolver{Eq, Lim, Flx, Phys}, lev::Int; force_first_order::Bool = false) where {Eq, Lim, Flx, Phys}
+    if force_first_order
+        return _compute_fluxes_level_typed!(solver, lev, FirstOrderLimiter())
+    else
+        return _compute_fluxes_level_typed!(solver, lev, solver.limiter)
+    end
 end
 
 function compute_fluxes!(solver::FluidSolver)
@@ -374,29 +376,24 @@ function update_cells_level!(solver::FluidSolver{Eq}, lev::Int, dt_stage::Float6
     nf = Val(nflux(Eq))
     nfc = Val(nface_comp(solver.phys))
 
-    n_bad = 0
-    mfi = AMReX.JlMFIter(u_mf, false)
-    try
-        while AMReX.is_valid(mfi)
-            vbx = AMReX.valid_box(mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            n_bad += _update_cells_fab!(
-                AMReX.array4(u0_mf, mfi),
-                AMReX.array4(u_mf, mfi),
-                AMReX.iarray4(cs_mf, mfi),
-                AMReX.array4(fx_mf, mfi),
-                AMReX.array4(fy_mf, mfi),
-                AMReX.array4(fz_mf, mfi),
-                rx, ry, rz, plo, dx, inv_dx, solver.grid.active_dirs,
-                dt_stage, solver.solver_cfg.cfl, stage,
-                solver.phys, nv, nf, nfc,
-            )
-            AMReX.next!(mfi)
-        end
-    finally
-        AMReX.close!(mfi)
+    active_dirs = solver.grid.active_dirs
+    cfl = solver.solver_cfg.cfl
+    n_bad = Ref(0)
+    AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        n_bad[] += _update_cells_fab!(
+            AMReX.array4(u0_mf, mfi),
+            u_arr,
+            AMReX.iarray4(cs_mf, mfi),
+            AMReX.array4(fx_mf, mfi),
+            AMReX.array4(fy_mf, mfi),
+            AMReX.array4(fz_mf, mfi),
+            rx, ry, rz, plo, dx, inv_dx, active_dirs,
+            dt_stage, cfl, stage,
+            solver.phys, nv, nf, nfc,
+        )
     end
-    return n_bad
+    return n_bad[]
 end
 
 function update_cells!(solver::FluidSolver{Eq}, dt_stage::Float64, stage::StageInfo) where {Eq}
@@ -444,25 +441,17 @@ function after_step!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
     for lev in 0:(n_levels(solver.grid) - 1)
         u_mf = solver.state_new[lev + 1]
         cs_mf = solver.grid.cell_status[lev + 1]
-        mfi = AMReX.JlMFIter(u_mf, false)
-        try
-            while AMReX.is_valid(mfi)
-                vbx = AMReX.valid_box(mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                u_arr = AMReX.array4(u_mf, mfi)
-                cs_arr = AMReX.iarray4(cs_mf, mfi)
-                @inbounds for k in rz, j in ry, i in rx
-                    Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
-                    uc = _load_svec(u_arr, i, j, k, nv)
-                    un = after_step_cell(solver.phys, uc, dt)
-                    for n in 1:nvar(Eq)
-                        u_arr[i, j, k, n] = un[n]
-                    end
+        AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            cs_arr = AMReX.iarray4(cs_mf, mfi)
+            @inbounds for k in rz, j in ry, i in rx
+                Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
+                uc = _load_svec(u_arr, i, j, k, nv)
+                un = after_step_cell(solver.phys, uc, dt)
+                for n in 1:nvar(Eq)
+                    u_arr[i, j, k, n] = un[n]
                 end
-                AMReX.next!(mfi)
             end
-        finally
-            AMReX.close!(mfi)
         end
     end
     return nothing
@@ -480,27 +469,21 @@ function compute_level_dt(solver::FluidSolver{Eq}, lev::Int)::Float64 where {Eq}
     inv_dx = AMReX.inv_cell_size(solver.grid, lev)
     active = solver.grid.active_dirs
     nv = Val(nvar(Eq))
-    max_rate = 0.0
+    max_rate_ref = Ref(0.0)
 
-    mfi = AMReX.JlMFIter(u_mf, false)
-    try
-        while AMReX.is_valid(mfi)
-            vbx = AMReX.valid_box(mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            u_arr = AMReX.array4(u_mf, mfi)
-            cs_arr = AMReX.iarray4(cs_mf, mfi)
-            @inbounds for k in rz, j in ry, i in rx
-                Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
-                uc = _load_svec(u_arr, i, j, k, nv)
-                rate = _cell_wave_rate(solver.phys, uc, plo, dx, inv_dx, active, i, j, k)
-                rate > max_rate && (max_rate = rate)
-            end
-            AMReX.next!(mfi)
+    AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        cs_arr = AMReX.iarray4(cs_mf, mfi)
+        local_max = 0.0
+        @inbounds for k in rz, j in ry, i in rx
+            Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
+            uc = _load_svec(u_arr, i, j, k, nv)
+            rate = _cell_wave_rate(solver.phys, uc, plo, dx, inv_dx, active, i, j, k)
+            rate > local_max && (local_max = rate)
         end
-    finally
-        AMReX.close!(mfi)
+        local_max > max_rate_ref[] && (max_rate_ref[] = local_max)
     end
-    max_rate = AMReX.parallel_reduce_max_real(max_rate)
+    max_rate = AMReX.parallel_reduce_max_real(max_rate_ref[])
     return max_rate > 0.0 ? (solver.solver_cfg.cfl / max_rate) : 1.0e30
 end
 

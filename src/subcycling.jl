@@ -48,26 +48,14 @@ function advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt
             flx_tuple = solver.fluxes[lev + 1]
             if lev + 1 < nlev
                 fr_fine = solver.flux_regs[lev + 1]
-                mfi = AMReX.JlMFIter(solver.state_new[lev + 1], false)
-                try
-                    while AMReX.is_valid(mfi)
-                        AMReX.crse_add!(fr_fine, mfi, flx_tuple, dx, w_flx; srccomp = 0, destcomp = 0, numcomp = nf)
-                        AMReX.next!(mfi)
-                    end
-                finally
-                    AMReX.close!(mfi)
+                AMReX.each_fab(solver.state_new[lev + 1]) do mfi, _, _
+                    AMReX.crse_add!(fr_fine, mfi, flx_tuple, dx, w_flx; srccomp = 0, destcomp = 0, numcomp = nf)
                 end
             end
             if lev > 0
                 fr_crse = solver.flux_regs[lev]
-                mfi = AMReX.JlMFIter(solver.state_new[lev + 1], false)
-                try
-                    while AMReX.is_valid(mfi)
-                        AMReX.fine_add!(fr_crse, mfi, flx_tuple, dx, w_flx; srccomp = 0, destcomp = 0, numcomp = nf)
-                        AMReX.next!(mfi)
-                    end
-                finally
-                    AMReX.close!(mfi)
+                AMReX.each_fab(solver.state_new[lev + 1]) do mfi, _, _
+                    AMReX.fine_add!(fr_crse, mfi, flx_tuple, dx, w_flx; srccomp = 0, destcomp = 0, numcomp = nf)
                 end
             end
         end
@@ -165,72 +153,56 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Abstract
     st_mf = solver.state_new[lev + 1]
     with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nf, 0; init_val = 0.0) do cons_mf
         # Pack conservative state (with Energy at slot `iEnergy(Eq)`)
-        mfi = AMReX.JlMFIter(st_mf, false)
-        try
-            while AMReX.is_valid(mfi)
-                vbx = AMReX.valid_box(mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                u_arr = AMReX.array4(st_mf, mfi)
-                c_arr = AMReX.array4(cons_mf, mfi)
-                @inbounds for k in rz, j in ry, i in rx
-                    for n in 1:nv
-                        c_arr[i, j, k, n] = u_arr[i, j, k, n]
-                    end
-                    rho = max(1.0e-30, u_arr[i, j, k, iRho(Eq)])
-                    mx = u_arr[i, j, k, iRhoUx(Eq)]; my = u_arr[i, j, k, iRhoUy(Eq)]; mz = u_arr[i, j, k, iRhoUz(Eq)]
-                    bx = u_arr[i, j, k, iBx(Eq)]; by = u_arr[i, j, k, iBy(Eq)]; bz = u_arr[i, j, k, iBz(Eq)]
-                    e = phys.inv_gamma_m1 * u_arr[i, j, k, iP(Eq)] +
-                        0.5 * (mx * mx + my * my + mz * mz) / rho +
-                        0.5 * (bx * bx + by * by + bz * bz)
-                    if use_pe(Eq) && phys.use_electron_energy
-                        e += phys.inv_gamma_e_m1 * u_arr[i, j, k, iPe(Eq)]
-                    end
-                    c_arr[i, j, k, iEnergy(Eq)] = e
+        AMReX.each_fab(st_mf) do mfi, vbx, u_arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            c_arr = AMReX.array4(cons_mf, mfi)
+            @inbounds for k in rz, j in ry, i in rx
+                for n in 1:nv
+                    c_arr[i, j, k, n] = u_arr[i, j, k, n]
                 end
-                AMReX.next!(mfi)
+                rho = max(1.0e-30, u_arr[i, j, k, iRho(Eq)])
+                mx = u_arr[i, j, k, iRhoUx(Eq)]; my = u_arr[i, j, k, iRhoUy(Eq)]; mz = u_arr[i, j, k, iRhoUz(Eq)]
+                bx = u_arr[i, j, k, iBx(Eq)]; by = u_arr[i, j, k, iBy(Eq)]; bz = u_arr[i, j, k, iBz(Eq)]
+                e = phys.inv_gamma_m1 * u_arr[i, j, k, iP(Eq)] +
+                    0.5 * (mx * mx + my * my + mz * mz) / rho +
+                    0.5 * (bx * bx + by * by + bz * bz)
+                if use_pe(Eq) && phys.use_electron_energy
+                    e += phys.inv_gamma_e_m1 * u_arr[i, j, k, iPe(Eq)]
+                end
+                c_arr[i, j, k, iEnergy(Eq)] = e
             end
-        finally
-            AMReX.close!(mfi)
         end
 
         AMReX.reflux!(solver.flux_regs[lev + 1], cons_mf; srccomp = 0, destcomp = 0, numcomp = nf)
 
         # Unpack conservative state back to pressure representation
-        mfi2 = AMReX.JlMFIter(st_mf, false)
-        try
-            while AMReX.is_valid(mfi2)
-                vbx = AMReX.valid_box(mfi2)
-                rx, ry, rz = AMReX.bounds(vbx)
-                u_arr = AMReX.array4(st_mf, mfi2)
-                c_arr = AMReX.array4(cons_mf, mfi2)
-                @inbounds for k in rz, j in ry, i in rx
-                    for n in 1:nv
-                        n == iP(Eq) && continue
-                        u_arr[i, j, k, n] = c_arr[i, j, k, n]
-                    end
-                    if phys.use_non_conservative
-                        u_arr[i, j, k, iP(Eq)] = c_arr[i, j, k, iP(Eq)]
-                    else
-                        rho = max(1.0e-30, c_arr[i, j, k, iRho(Eq)])
-                        mx = c_arr[i, j, k, iRhoUx(Eq)]; my = c_arr[i, j, k, iRhoUy(Eq)]; mz = c_arr[i, j, k, iRhoUz(Eq)]
-                        bx = c_arr[i, j, k, iBx(Eq)]; by = c_arr[i, j, k, iBy(Eq)]; bz = c_arr[i, j, k, iBz(Eq)]
-                        e_int = c_arr[i, j, k, iEnergy(Eq)] -
-                            0.5 * (mx * mx + my * my + mz * mz) / rho -
-                            0.5 * (bx * bx + by * by + bz * bz)
-                        if use_pe(Eq) && phys.use_electron_energy
-                            e_int -= phys.inv_gamma_e_m1 * c_arr[i, j, k, iPe(Eq)]
-                        end
-                        p_new = phys.gamma_m1 * e_int
-                        if phys.p_min >= 0.0
-                            p_new = max(phys.p_min, p_new)
-                        end
-                        u_arr[i, j, k, iP(Eq)] = p_new
-                    end
+        AMReX.each_fab(st_mf) do mfi2, vbx, u_arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            c_arr = AMReX.array4(cons_mf, mfi2)
+            @inbounds for k in rz, j in ry, i in rx
+                for n in 1:nv
+                    n == iP(Eq) && continue
+                    u_arr[i, j, k, n] = c_arr[i, j, k, n]
                 end
-                AMReX.next!(mfi2)
+                if phys.use_non_conservative
+                    u_arr[i, j, k, iP(Eq)] = c_arr[i, j, k, iP(Eq)]
+                else
+                    rho = max(1.0e-30, c_arr[i, j, k, iRho(Eq)])
+                    mx = c_arr[i, j, k, iRhoUx(Eq)]; my = c_arr[i, j, k, iRhoUy(Eq)]; mz = c_arr[i, j, k, iRhoUz(Eq)]
+                    bx = c_arr[i, j, k, iBx(Eq)]; by = c_arr[i, j, k, iBy(Eq)]; bz = c_arr[i, j, k, iBz(Eq)]
+                    e_int = c_arr[i, j, k, iEnergy(Eq)] -
+                        0.5 * (mx * mx + my * my + mz * mz) / rho -
+                        0.5 * (bx * bx + by * by + bz * bz)
+                    if use_pe(Eq) && phys.use_electron_energy
+                        e_int -= phys.inv_gamma_e_m1 * c_arr[i, j, k, iPe(Eq)]
+                    end
+                    p_new = phys.gamma_m1 * e_int
+                    if phys.p_min >= 0.0
+                        p_new = max(phys.p_min, p_new)
+                    end
+                    u_arr[i, j, k, iP(Eq)] = p_new
+                end
             end
-        finally
-            AMReX.close!(mfi2)
         end
     end
     return nothing

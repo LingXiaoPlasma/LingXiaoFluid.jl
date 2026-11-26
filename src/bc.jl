@@ -133,23 +133,16 @@ function apply_body_bc!(mf::AMReX.JlMultiFab, grid::FluidGrid, lev::Int, phys::A
     cs = grid.cell_status[lev + 1]
     body_u = _body_cons_state(phys)
     nv = nvar(Eq)
-    mfi = AMReX.JlMFIter(mf, false)
-    try
-        while AMReX.is_valid(mfi)
-            arr = AMReX.array4(mf, mfi)
-            sarr = AMReX.iarray4(cs, mfi)
-            ax, ay, az = axes(arr, 1), axes(arr, 2), axes(arr, 3)
-            @inbounds for k in az, j in ay, i in ax
-                if Bit.is_body(sarr[i, j, k, 1])
-                    for n in 1:nv
-                        arr[i, j, k, n] = body_u[n]
-                    end
+    AMReX.each_fab(mf) do mfi, _, arr
+        sarr = AMReX.iarray4(cs, mfi)
+        ax, ay, az = axes(arr, 1), axes(arr, 2), axes(arr, 3)
+        @inbounds for k in az, j in ay, i in ax
+            if Bit.is_body(sarr[i, j, k, 1])
+                for n in 1:nv
+                    arr[i, j, k, n] = body_u[n]
                 end
             end
-            AMReX.next!(mfi)
         end
-    finally
-        AMReX.close!(mfi)
     end
     return nothing
 end

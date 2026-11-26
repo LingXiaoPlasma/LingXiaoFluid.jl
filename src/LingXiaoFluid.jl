@@ -11,8 +11,8 @@ using AMReX: AMReX, write_plotfile
 using Krylov: Krylov
 using LinearAlgebra: I, norm
 using LinearOperators: LinearOperator
-using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, ScratchMultiFabPool, cell_center,
-    invalidate_scratch_pool!, n_levels, register_refine_shape!, with_scratch_mf!,
+using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, ScratchMultiFabPool, cache_level_geometries,
+    cell_center, invalidate_scratch_pool!, n_levels, register_refine_shape!, with_scratch_mf!,
     write_amrex_plotfile
 import LingXiaoAMReX: rebuild_status_masks!, update_cell_status!, mark_refined_cells!
 using LingXiaoBase: AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
@@ -109,6 +109,72 @@ export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
         _ = face_flux(phys, LindeFlux(), wL, wR, 1, (0.0, 0.0, 0.0))
         _ = face_flux(phys, SokolovFlux(), wL, wR, 1, (0.0, 0.0, 0.0))
         _ = face_flux(phys, HlldFlux(), wL, wR, 1, (0.0, 0.0, 0.0))
+
+        # AMReX-free Array4View hot kernel workload
+        nv_mhd = nvar(MhdEq)
+        nf_mhd = nflux(MhdEq)
+        nfc_mhd = nface_comp(phys)
+        u_raw = zeros(Float64, 6 * 6 * 1 * nv_mhd)
+        u0_raw = zeros(Float64, 6 * 6 * 1 * nv_mhd)
+        fx_raw = zeros(Float64, 6 * 6 * 1 * nfc_mhd)
+        fy_raw = zeros(Float64, 6 * 6 * 1 * nfc_mhd)
+        fz_raw = zeros(Float64, 6 * 6 * 1 * nfc_mhd)
+        cs_raw = fill(Bit.set_owner(Int32(0)), 6 * 6 * 1)
+        u0 = prim_to_cons_state(phys, wL)
+        for j in 1:6, i in 1:6
+            idx0 = ((j - 1) * 6 + (i - 1))
+            for n in 1:nv_mhd
+                u_raw[idx0 + 36 * (n - 1) + 1] = u0[n]
+                u0_raw[idx0 + 36 * (n - 1) + 1] = u0[n]
+            end
+        end
+        GC.@preserve u_raw u0_raw fx_raw fy_raw fz_raw cs_raw begin
+            u_v = AMReX.Array4View{Float64}(pointer(u_raw), (-1, -1, 0), (6, 6, 1, nv_mhd))
+            u0_v = AMReX.Array4View{Float64}(pointer(u0_raw), (-1, -1, 0), (6, 6, 1, nv_mhd))
+            fx_v = AMReX.Array4View{Float64}(pointer(fx_raw), (-1, -1, 0), (6, 6, 1, nfc_mhd))
+            fy_v = AMReX.Array4View{Float64}(pointer(fy_raw), (-1, -1, 0), (6, 6, 1, nfc_mhd))
+            fz_v = AMReX.Array4View{Float64}(pointer(fz_raw), (-1, -1, 0), (6, 6, 1, nfc_mhd))
+            cs_v = AMReX.Array4View{Int32}(pointer(cs_raw), (-1, -1, 0), (6, 6, 1, 1))
+            plo = (0.0, 0.0, 0.0)
+            dx = (0.1, 0.1, 1.0)
+            inv_dx = (10.0, 10.0, 1.0)
+            for flx in (RusanovFlux(), HlldFlux())
+                for lim_w in (McLimiter(), Mc3Limiter())
+                    _compute_fluxes_dir_fab!(
+                        u_v, fx_v, 1:3, 1:2, 0:0, 1, plo, dx, phys, lim_w, flx, 1.2,
+                        Val(nv_mhd), Val(nfc_mhd),
+                    )
+                    _compute_fluxes_dir_fab!(
+                        u_v, fy_v, 1:2, 1:3, 0:0, 2, plo, dx, phys, lim_w, flx, 1.2,
+                        Val(nv_mhd), Val(nfc_mhd),
+                    )
+                end
+            end
+            _update_cells_fab!(
+                u0_v, u_v, cs_v, fx_v, fy_v, fz_v,
+                1:2, 1:2, 0:0, plo, dx, inv_dx, (true, true, false),
+                0.01, 0.4, StageInfo(1, 2, true, true), phys,
+                Val(nv_mhd), Val(nf_mhd), Val(nfc_mhd),
+            )
+        end
+
+        PhysT = typeof(phys)
+        precompile(FluidGrid, (GridConfig,))
+        for LimT in (McLimiter, Mc3Limiter), FlxT in (RusanovFlux, HlldFlux)
+            SolverT = FluidSolver{MhdEq, LimT, FlxT, PhysT, NormalizedUnits, Nothing}
+            precompile(FluidSolver, (FluidGrid, PhysT))
+            precompile(init_state!, (SolverT, OrszagTangIC))
+            precompile(fill_ghost_cells!, (SolverT, Float64))
+            precompile(fill_ghost_cells_level!, (SolverT, Int, Float64))
+            precompile(compute_fluxes!, (SolverT,))
+            precompile(compute_fluxes_level!, (SolverT, Int))
+            precompile(update_cells!, (SolverT, Float64, StageInfo))
+            precompile(update_cells_level!, (SolverT, Int, Float64, StageInfo))
+            precompile(compute_dt, (SolverT,))
+            precompile(compute_level_dt, (SolverT, Int))
+            precompile(advance!, (SolverT, Float64))
+            precompile(step!, (SolverT,))
+        end
     end
 end
 
