@@ -32,17 +32,10 @@ function mark_pic_region!(
                 if in_pic
                     s = Bit.set_pic_active(s)
                 elseif buffer_width > 0.0
-                    # Check expanded box if BoxShape
                     for sh in shapes
-                        if sh isa BoxShape
-                            exp_sh = BoxShape(
-                                (sh.lo[1] - buffer_width, sh.lo[2] - buffer_width, sh.lo[3] - buffer_width),
-                                (sh.hi[1] + buffer_width, sh.hi[2] + buffer_width, sh.hi[3] + buffer_width),
-                            )
-                            if contains_point(exp_sh, xc, yc, zc)
-                                s = Bit.set_pic_buffer(s)
-                                break
-                            end
+                        if in_expanded_buffer(sh, xc, yc, zc, buffer_width)
+                            s = Bit.set_pic_buffer(s)
+                            break
                         end
                     end
                 end

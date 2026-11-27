@@ -18,7 +18,7 @@ import LingXiaoAMReX: rebuild_status_masks!, update_cell_status!, mark_refined_c
 using LingXiaoBase: AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
     AbstractPlasmaUnits, AbstractTimedObject, AbstractUnitSystem, Bit, BoxShape, LingXiaoBase,
     MhdUnits, NormalizedUnits, PlanetaryMhdUnits, QUANTITY_KINDS, ShellShape, SphereShape,
-    contains_point, step!, to_code, to_physical
+    contains_point, in_expanded_buffer, step!, to_code, to_physical
 using LingXiaoIO: LingXiaoIO
 using PlasmaPopulations: C_SI, E_SI, KB_SI, ME_SI, MP_SI, MU0_SI
 using PrecompileTools: @setup_workload, @compile_workload
