@@ -232,7 +232,7 @@ Write an AMReX single-level or multi-level plotfile for `state_new`.
 """
 function AMReX.write_plotfile(solver::FluidSolver{Eq}, dirname::AbstractString) where {Eq}
     vnames = collect(String, var_names(Eq))
-    write_amrex_plotfile(String(dirname), solver.state_new, vnames, solver.grid, solver.time, solver.step)
+    AMReX.write_plotfile(String(dirname), solver.state_new, solver.grid; varnames = vnames, time = solver.time, step = solver.step)
     return dirname
 end
 

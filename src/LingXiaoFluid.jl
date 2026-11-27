@@ -7,18 +7,20 @@ of C++ `FLX` / BATS-R-US.
 """
 module LingXiaoFluid
 
-using AMReX: AMReX, write_plotfile
+using AMReX: AMReX, MPIDistVector, ScratchMultiFabPool, build_amrcore, cache_level_geometries,
+    cell_center, face_box_array, invalidate_scratch_pool!, n_levels, with_scratch_mf!,
+    write_plotfile
+import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_face_mf
 using Krylov: Krylov
 using LinearAlgebra: I, norm
 using LinearOperators: LinearOperator
-using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, ScratchMultiFabPool, cache_level_geometries,
-    cell_center, invalidate_scratch_pool!, n_levels, register_refine_shape!, with_scratch_mf!,
-    write_amrex_plotfile
-import LingXiaoAMReX: rebuild_status_masks!, update_cell_status!, mark_refined_cells!
-using LingXiaoBase: AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
+using LingXiaoBase: AbstractAMReXGrid, AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
     AbstractPlasmaUnits, AbstractTimedObject, AbstractUnitSystem, Bit, BoxShape, LingXiaoBase,
     MhdUnits, NormalizedUnits, PlanetaryMhdUnits, QUANTITY_KINDS, ShellShape, SphereShape,
-    contains_point, in_expanded_buffer, step!, to_code, to_physical
+    cell_volume, contains_point, in_expanded_buffer, inv_cell_volume, register_refine_shape!,
+    step!, to_code, to_physical
+import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, rebuild_status_masks!,
+    update_cell_status!
 using LingXiaoIO: LingXiaoIO
 using PlasmaPopulations: C_SI, E_SI, KB_SI, ME_SI, MP_SI, MU0_SI
 using PrecompileTools: @setup_workload, @compile_workload
