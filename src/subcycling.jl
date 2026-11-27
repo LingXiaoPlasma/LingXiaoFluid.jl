@@ -243,23 +243,25 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Union{Fi
                 for n in 1:nv
                     u_arr[i, j, k, n] = c_arr[i, j, k, n]
                 end
+                rho_floor = phys.rho_min > 0.0 ? phys.rho_min : 1.0e-30
+                p_floor = phys.p_min > 0.0 ? phys.p_min : 1.0e-30
                 for f in 1:n_fl
-                    rho = max(phys.rho_min, c_arr[i, j, k, iFluidRho(Eq, f)])
+                    rho = max(rho_floor, c_arr[i, j, k, iFluidRho(Eq, f)])
                     u_arr[i, j, k, iFluidRho(Eq, f)] = rho
                     if !use_noncons
                         mx = c_arr[i, j, k, iFluidMx(Eq, f)]
                         my = c_arr[i, j, k, iFluidMy(Eq, f)]
                         mz = c_arr[i, j, k, iFluidMz(Eq, f)]
                         e_int = c_arr[i, j, k, nv + f] - 0.5 * (mx * mx + my * my + mz * mz) / rho
-                        p_new = max(phys.p_min, phys.gamma_m1[f] * e_int)
+                        p_new = max(p_floor, phys.gamma_m1[f] * e_int)
                         u_arr[i, j, k, iFluidP(Eq, f)] = p_new
                     else
-                        p_new = max(phys.p_min, c_arr[i, j, k, iFluidP(Eq, f)])
+                        p_new = max(p_floor, c_arr[i, j, k, iFluidP(Eq, f)])
                         u_arr[i, j, k, iFluidP(Eq, f)] = p_new
                     end
                     if Eq <: SixMomentEq
                         pp = c_arr[i, j, k, iFluidPpar(Eq, f)]
-                        u_arr[i, j, k, iFluidPpar(Eq, f)] = clamp(pp, phys.p_min, 3.0 * p_new - 2.0 * phys.p_min)
+                        u_arr[i, j, k, iFluidPpar(Eq, f)] = clamp(pp, p_floor, 3.0 * p_new - 2.0 * p_floor)
                     end
                 end
             end
@@ -307,8 +309,9 @@ function _reflux_level!(solver::FluidSolver{TenMomentEq{NF}}, lev::Int) where {N
                 for n in 1:nv
                     u_arr[i, j, k, n] = c_arr[i, j, k, n]
                 end
+                rho_floor = phys.rho_min > 0.0 ? phys.rho_min : 1.0e-30
                 for f in 1:NF
-                    rho = max(phys.rho_min, c_arr[i, j, k, iFluidRho(Eq, f)])
+                    rho = max(rho_floor, c_arr[i, j, k, iFluidRho(Eq, f)])
                     u_arr[i, j, k, iFluidRho(Eq, f)] = rho
                     inv_r = 1.0 / rho
                     mx = c_arr[i, j, k, iFluidMx(Eq, f)]

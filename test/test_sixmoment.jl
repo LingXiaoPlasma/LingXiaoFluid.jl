@@ -441,4 +441,52 @@
         @test isapprox(t1.mass, t0.mass; rtol = 1.0e-10)
         @test isfinite(t1.total_energy)
     end
+
+    @testset "Conservative SSP-RK2/RK3 Energy, Reflecting HypB Parity & No-Floor FOFC" begin
+        # 1. Exact conservative energy under SSP-RK2 and SSP-RK3 (neutral 1D wave)
+        Eq1 = SixMomentEq{1}
+        grid1 = FluidGrid(GridConfig(n_cells = (32, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        phys1 = SixMomentPhysics(Eq1; q_over_m = (0.0,), c_light = 5.0, use_point_implicit = false)
+        for n_stage in (2, 3)
+            sc = SolverConfig(n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_MC, n_stage = n_stage, is_half_step = false, cfl = 0.4)
+            s = FluidSolver(grid1, phys1; solver_cfg = sc)
+            init_state!(
+                s, (x, y, z) -> begin
+                    sv = sin(2π * x)
+                    SVector{14, Float64}(1.0 + 0.3 * sv, 0.5 * cos(2π * x), 0.3 * sv, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                end
+            )
+            t0 = compute_totals(s)
+            run!(s; max_steps = 20)
+            t1 = compute_totals(s)
+            @test isapprox(t1.mass, t0.mass; rtol = 1.0e-12)
+            @test isapprox(t1.total_energy, t0.total_energy; rtol = 1.0e-12)
+        end
+
+        # 2. Reflecting wall GLM parity: HypB is EVEN (+1), HypE is ODD (-1)
+        Eq2 = SixMomentEq{2}
+        for dir in 1:3
+            @test LingXiaoFluid._reflect_sign(Eq2, dir, iHypB(Eq2)) == 1.0
+            @test LingXiaoFluid._reflect_sign(Eq2, dir, iHypE(Eq2)) == -1.0
+        end
+
+        # 3. Negative rho_min/p_min (no-floor FOFC mode) flags is_bad and preserves strict positivity
+        phys_nf = SixMomentPhysics(Eq1; rho_min = -1.0, p_min = -1.0, use_point_implicit = false)
+        u_bad = SVector{14, Float64}(0.5, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        R_bad = SVector{15, Float64}(-10.0, 0.0, 0.0, 0.0, -10.0, -10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -10.0)
+        fc0 = zero(SVector{nface_comp(phys_nf), Float64})
+        un, is_bad = update_cell(phys_nf, u_bad, u_bad, R_bad, (fc0, fc0, fc0), (fc0, fc0, fc0), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), 0.1, StageInfo(2, 2, true, true))
+        @test is_bad
+        @test un[iFluidRho(Eq1, 1)] > 0.0
+        @test un[iFluidP(Eq1, 1)] > 0.0
+        @test un[iFluidPpar(Eq1, 1)] > 0.0 && un[iFluidPpar(Eq1, 1)] <= 3.0 * un[iFluidP(Eq1, 1)]
+
+        # 4. Default fixed_state is strictly realizable and SSP-RK2 update_cell is zero-alloc
+        @test phys1.fixed_state[iFluidRho(Eq1, 1)] == 1.0
+        @test phys1.fixed_state[iFluidP(Eq1, 1)] == 1.0
+        @test phys1.fixed_state[iFluidPpar(Eq1, 1)] == 1.0
+        stage_rk2 = StageInfo(2, 2, false, true)
+        update_cell(phys1, u_bad, u_bad, zero(SVector{15, Float64}), (fc0, fc0, fc0), (fc0, fc0, fc0), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), 0.01, stage_rk2)
+        @test @allocated(update_cell(phys1, u_bad, u_bad, zero(SVector{15, Float64}), (fc0, fc0, fc0), (fc0, fc0, fc0), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), 0.01, stage_rk2)) == 0
+    end
 end

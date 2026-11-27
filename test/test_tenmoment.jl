@@ -419,4 +419,78 @@
         @test isapprox(t1.mass, t0.mass; rtol = 1.0e-10)
         @test isfinite(t1.total_energy)
     end
+
+    @testset "Exact Force-Balance Equilibrium, Conservative SSP-RK2/RK3, HypB Parity & No-Floor FOFC" begin
+        Eq = TenMomentEq{2}
+        phys = TenMomentPhysics(Eq; q_over_m = (1.0, -25.0), c_light = 10.0, beta_point_impl = 0.5, hyp_decay = 0.0)
+        # 1. Exact two-fluid Harris-sheet cell force balance (R_M + S_M = 0, R_E + S_E = 0):
+        #    Must preserve momentum, E, and full pressure tensor to machine precision even at |Ω_ce Δt| = 100
+        w_eq = SVector{28, Float64}(
+            1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 0.5, 0.0, 0.5,
+            0.04, 0.0, 0.0, -1.0, 0.1, 0.0, 0.0, 0.1, 0.0, 0.1,
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        u_eq = prim_to_cons_state(phys, w_eq)
+        R_eq = MVector{28, Float64}(zeros(28))
+        R_eq[iFluidMy(Eq, 1)] = -1.0; R_eq[iFluidPyz(Eq, 1)] = -1.0
+        R_eq[iFluidMy(Eq, 2)] = -1.0; R_eq[iFluidPyz(Eq, 2)] = 1.0
+        R_eq[iEz(Eq)] = 200.0
+        R_s = SVector{28, Float64}(R_eq)
+        fc0 = zero(SVector{nface_comp(phys), Float64})
+        stage2 = StageInfo(2, 2, true, true)
+        for dt in (0.007, 0.05, 4.0)
+            un, is_bad = update_cell(phys, u_eq, u_eq, R_s, (fc0, fc0, fc0), (fc0, fc0, fc0), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), dt, stage2)
+            @test !is_bad
+            @test maximum(abs.(un .- u_eq)) < 1.0e-14
+        end
+        stage_rk2 = StageInfo(2, 2, false, true)
+        update_cell(phys, u_eq, u_eq, R_s, (fc0, fc0, fc0), (fc0, fc0, fc0), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), 0.05, stage_rk2)
+        @test @allocated(update_cell(phys, u_eq, u_eq, R_s, (fc0, fc0, fc0), (fc0, fc0, fc0), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), 0.05, stage_rk2)) == 0
+
+        # 2. Exact conservative energy under SSP-RK2 and SSP-RK3 (neutral 1D shear wave)
+        Eq1 = TenMomentEq{1}
+        grid1 = FluidGrid(GridConfig(n_cells = (32, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        phys1 = TenMomentPhysics(Eq1; q_over_m = (0.0,), c_light = 5.0, use_point_implicit = false)
+        for n_stage in (2, 3)
+            sc = SolverConfig(n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_MC, n_stage = n_stage, is_half_step = false, cfl = 0.4)
+            s = FluidSolver(grid1, phys1; solver_cfg = sc)
+            init_state!(
+                s, (x, y, z) -> begin
+                    sv = sin(2π * x)
+                    SVector{18, Float64}(1.0 + 0.3 * sv, 0.5 * cos(2π * x), 0.3 * sv, 0.0, 0.5, 0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                end
+            )
+            t0 = compute_totals(s)
+            run!(s; max_steps = 20)
+            t1 = compute_totals(s)
+            @test isapprox(t1.mass, t0.mass; rtol = 1.0e-12)
+            @test isapprox(t1.total_energy, t0.total_energy; rtol = 1.0e-12)
+        end
+
+        # 3. Reflecting wall GLM parity: HypB is EVEN (+1), HypE is ODD (-1)
+        for dir in 1:3
+            @test LingXiaoFluid._reflect_sign(Eq, dir, iHypB(Eq)) == 1.0
+            @test LingXiaoFluid._reflect_sign(Eq, dir, iHypE(Eq)) == -1.0
+        end
+
+        # 4. Negative rho_min/p_min (no-floor FOFC mode) flags is_bad and returns strictly SPD state
+        phys_nf = TenMomentPhysics(Eq1; rho_min = -1.0, p_min = -1.0, use_point_implicit = false)
+        u_bad = SVector{18, Float64}(0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        R_bad = SVector{18, Float64}(-10.0, 0.0, 0.0, 0.0, -10.0, 0.0, 0.0, -10.0, 0.0, -10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        fc1 = zero(SVector{nface_comp(phys_nf), Float64})
+        un, is_bad = update_cell(phys_nf, u_bad, u_bad, R_bad, (fc1, fc1, fc1), (fc1, fc1, fc1), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), 0.1, stage2)
+        @test is_bad
+        @test un[iFluidRho(Eq1, 1)] > 0.0
+        @test is_spd_pressure(
+            un[iFluidPxx(Eq1, 1)], un[iFluidPxy(Eq1, 1)], un[iFluidPxz(Eq1, 1)],
+            un[iFluidPyy(Eq1, 1)], un[iFluidPyz(Eq1, 1)], un[iFluidPzz(Eq1, 1)],
+        )
+
+        # 5. Default fixed_state is strictly realizable
+        @test phys1.fixed_state[iFluidRho(Eq1, 1)] == 1.0
+        @test is_spd_pressure(
+            phys1.fixed_state[iFluidPxx(Eq1, 1)], phys1.fixed_state[iFluidPxy(Eq1, 1)], phys1.fixed_state[iFluidPxz(Eq1, 1)],
+            phys1.fixed_state[iFluidPyy(Eq1, 1)], phys1.fixed_state[iFluidPyz(Eq1, 1)], phys1.fixed_state[iFluidPzz(Eq1, 1)],
+        )
+    end
 end

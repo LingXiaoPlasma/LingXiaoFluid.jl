@@ -49,7 +49,7 @@ function TenMomentPhysics(
     k0_vec = _to_fluid_svec(Float64, k0, Val(NF))
     nu_vec = _to_fluid_svec(Float64, nu_iso, Val(NF))
     fstate = fixed_state === nothing ?
-        SVector{nv, Float64}(ntuple(_ -> 0.0, Val(nv))) :
+        _default_tenmom_prim(TenMomentEq{NF}) :
         SVector{nv, Float64}(fixed_state)
     c2 = c_light * c_light
     return TenMomentPhysics{NF, nv}(
@@ -57,6 +57,20 @@ function TenMomentPhysics(
         hyp_decay, use_point_implicit, beta_point_impl,
         k0_vec, nu_vec, rho_min, p_min, fstate,
     )
+end
+
+function _default_tenmom_prim(::Type{TenMomentEq{NF}}) where {NF}
+    Eq = TenMomentEq{NF}
+    nv = nvar(Eq)
+    v = MVector{nv, Float64}(undef)
+    fill!(v, 0.0)
+    @inbounds for f in 1:NF
+        v[iFluidRho(Eq, f)] = 1.0
+        v[iFluidPxx(Eq, f)] = 1.0
+        v[iFluidPyy(Eq, f)] = 1.0
+        v[iFluidPzz(Eq, f)] = 1.0
+    end
+    return SVector{nv, Float64}(v)
 end
 
 @inline nface_comp(::TenMomentPhysics{NF}) where {NF} = nflux(TenMomentEq{NF}) + 1
@@ -99,14 +113,16 @@ end
         pyy::Float64, pyz::Float64, pzz::Float64,
         p_min::Float64,
     )::Tuple{Float64, Float64, Float64, Float64, Float64, Float64, Bool}
-    if pxx >= p_min && pyy >= p_min && pzz >= p_min &&
+    p_floor = p_min > 0.0 ? p_min : 1.0e-30
+    min_req = p_min >= 0.0 ? p_floor : 0.0
+    if pxx > min_req && pyy > min_req && pzz > min_req &&
             is_spd_pressure(pxx, pxy, pxz, pyy, pyz, pzz; tol = 0.0)
         return pxx, pxy, pxz, pyy, pyz, pzz, false
     end
 
-    dxx = (isfinite(pxx) && pxx > p_min) ? pxx : p_min
-    dyy = (isfinite(pyy) && pyy > p_min) ? pyy : p_min
-    dzz = (isfinite(pzz) && pzz > p_min) ? pzz : p_min
+    dxx = (isfinite(pxx) && pxx > p_floor) ? pxx : p_floor
+    dyy = (isfinite(pyy) && pyy > p_floor) ? pyy : p_floor
+    dzz = (isfinite(pzz) && pzz > p_floor) ? pzz : p_floor
     oxy = isfinite(pxy) ? pxy : 0.0
     oxz = isfinite(pxz) ? pxz : 0.0
     oyz = isfinite(pyz) ? pyz : 0.0
@@ -232,12 +248,12 @@ end
             (n == iFluidPxz(Eq, f) || n == iFluidPyz(Eq, f)) && return -1.0
         end
     end
-    # Perfectly conducting reflecting wall for Maxwell + GLM
+    # Perfectly conducting reflecting wall for Maxwell + GLM: normal B odd, tangential E odd, HypB even, HypE odd
     (n == iBx(Eq) + dir - 1) && return -1.0
     if n >= iEx(Eq) && n <= iEz(Eq)
         return (n == iEx(Eq) + dir - 1) ? 1.0 : -1.0
     end
-    (n == iHypB(Eq) || n == iHypE(Eq)) && return -1.0
+    (n == iHypE(Eq)) && return -1.0
     return 1.0
 end
 
@@ -408,8 +424,19 @@ end
     base = add_old ? u0 : u
     unew = MVector{NV, Float64}(undef)
     is_bad = false
+    rho_floor = phys.rho_min > 0.0 ? phys.rho_min : 1.0e-30
 
-    # 1. Explicit conservative update of (ρ, M, P_ij + M_i M_j / ρ) and EM fields
+    exx_v = MVector{NF, Float64}(undef)
+    exy_v = MVector{NF, Float64}(undef)
+    exz_v = MVector{NF, Float64}(undef)
+    eyy_v = MVector{NF, Float64}(undef)
+    eyz_v = MVector{NF, Float64}(undef)
+    ezz_v = MVector{NF, Float64}(undef)
+    mx_expl = MVector{NF, Float64}(undef)
+    my_expl = MVector{NF, Float64}(undef)
+    mz_expl = MVector{NF, Float64}(undef)
+
+    # 1. Explicit conservative hyperbolic update of (ρ, M, E_ij = P_ij + M_i M_j / ρ)
     @inbounds for f in 1:NF
         ir = iFluidRho(Eq, f)
         imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f)
@@ -419,41 +446,27 @@ end
         inv_rb = 1.0 / max(1.0e-30, base[ir])
         mxb = base[imx]; myb = base[imy]; mzb = base[imz]
 
-        # Base conservative second-moment tensor E_ij = P_ij + M_i M_j / ρ
-        exx = base[ipxx] + mxb * mxb * inv_rb + dt * R[ipxx]
-        exy = base[ipxy] + mxb * myb * inv_rb + dt * R[ipxy]
-        exz = base[ipxz] + mxb * mzb * inv_rb + dt * R[ipxz]
-        eyy = base[ipyy] + myb * myb * inv_rb + dt * R[ipyy]
-        eyz = base[ipyz] + myb * mzb * inv_rb + dt * R[ipyz]
-        ezz = base[ipzz] + mzb * mzb * inv_rb + dt * R[ipzz]
+        exx_v[f] = base[ipxx] + mxb * mxb * inv_rb + dt * R[ipxx]
+        exy_v[f] = base[ipxy] + mxb * myb * inv_rb + dt * R[ipxy]
+        exz_v[f] = base[ipxz] + mxb * mzb * inv_rb + dt * R[ipxz]
+        eyy_v[f] = base[ipyy] + myb * myb * inv_rb + dt * R[ipyy]
+        eyz_v[f] = base[ipyz] + myb * mzb * inv_rb + dt * R[ipyz]
+        ezz_v[f] = base[ipzz] + mzb * mzb * inv_rb + dt * R[ipzz]
 
         rho_n = base[ir] + dt * R[ir]
         if !(rho_n > 0.0)
             is_bad = true
-            rho_n = phys.rho_min
-        elseif rho_n < phys.rho_min
-            rho_n = phys.rho_min
+            rho_n = rho_floor
+        elseif phys.rho_min >= 0.0 && rho_n < phys.rho_min
+            rho_n = rho_floor
         end
         mx_e = mxb + dt * R[imx]
         my_e = myb + dt * R[imy]
         mz_e = mzb + dt * R[imz]
 
         unew[ir] = rho_n
+        mx_expl[f] = mx_e; my_expl[f] = my_e; mz_expl[f] = mz_e
         unew[imx] = mx_e; unew[imy] = my_e; unew[imz] = mz_e
-
-        # Extract thermal pressure tensor P_ij = E_ij - M_i M_j / ρ and enforce SPD
-        inv_rn = 1.0 / rho_n
-        pxx = exx - mx_e * mx_e * inv_rn
-        pxy = exy - mx_e * my_e * inv_rn
-        pxz = exz - mx_e * mz_e * inv_rn
-        pyy = eyy - my_e * my_e * inv_rn
-        pyz = eyz - my_e * mz_e * inv_rn
-        pzz = ezz - mz_e * mz_e * inv_rn
-        pxx, pxy, pxz, pyy, pyz, pzz, rep = _enforce_spd_pressure(pxx, pxy, pxz, pyy, pyz, pzz, phys.p_min)
-        rep && (is_bad = true)
-
-        unew[ipxx] = pxx; unew[ipxy] = pxy; unew[ipxz] = pxz
-        unew[ipyy] = pyy; unew[ipyz] = pyz; unew[ipzz] = pzz
     end
 
     # Explicit Maxwell + GLM update + Gauss charge density source c^3 ∑ (q/m)_f ρ_f
@@ -466,13 +479,22 @@ end
     end
     unew[iHypE(Eq)] += dt * phys.c_light * phys.c_light2 * rho_q
 
-    # 2. Electromagnetic source step (Wang et al. 2020):
+    # 2. Electromagnetic source step:
     #    (a) Exact point-implicit solve for coupled (M_1..M_NF, E)
-    #    (b) Exact 3D Rodrigues rotation P_f ← R(Ω_{c,f} Δt) P_f R(Ω_{c,f} Δt)ᵀ
-    #        (Electric field E drops out of the thermal pressure tensor ODE identically!)
+    #    (b) Consistent second-moment energy/work transfer:
+    #        P_pre = E_expl + (M_bar ΔM_srcᵀ + ΔM_src M_barᵀ - M_n M_nᵀ) / ρ_n
+    #        where ΔM_src = M_n - M_expl = dt (q/m) (ρ_n E_bar + M_bar × B_mid).
+    #        Its trace is ½ Tr(S_K) = dt (q/m) M_bar · E_bar (exact total energy conservation at β=0.5),
+    #        it yields P_pre == P_base identically at R = 0 (zero spurious heating) and at
+    #        exact force-balance equilibria (R_M + S_M = 0, R_E + S_E = 0) for arbitrary |Ω_c dt|.
+    #    (c) Exact 3D Rodrigues rotation P_f ← R(Ω_{c,f} Δt) P_pre R(Ω_{c,f} Δt)ᵀ (Wang et al. 2020)
     if phys.use_point_implicit
-        beta_stage = (stage.i_stage == 1 || !stage.is_time_accurate) ? 1.0 : phys.beta_point_impl
-        bx = u[iBx(Eq)]; by = u[iBy(Eq)]; bz = u[iBz(Eq)]
+        beta_stage = (!stage.is_time_accurate || (stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1)) ? 1.0 : phys.beta_point_impl
+        om_b = 1.0 - beta_stage
+        bx = om_b * base[iBx(Eq)] + beta_stage * unew[iBx(Eq)]
+        by = om_b * base[iBy(Eq)] + beta_stage * unew[iBy(Eq)]
+        bz = om_b * base[iBz(Eq)] + beta_stage * unew[iBz(Eq)]
+
         Nsys = 3 * NF + 3
         A = MMatrix{Nsys, Nsys, Float64}(I)
         rhs = MVector{Nsys, Float64}(undef)
@@ -492,9 +514,9 @@ end
             sx0 = qm * (rho_f * ex0 + my0 * bz - mz0 * by)
             sy0 = qm * (rho_f * ey0 + mz0 * bx - mx0 * bz)
             sz0 = qm * (rho_f * ez0 + mx0 * by - my0 * bx)
-            rhs[off + 1] = (unew[imx] - mx0) + dt * sx0
-            rhs[off + 2] = (unew[imy] - my0) + dt * sy0
-            rhs[off + 3] = (unew[imz] - mz0) + dt * sz0
+            rhs[off + 1] = (mx_expl[f] - mx0) + dt * sx0
+            rhs[off + 2] = (my_expl[f] - my0) + dt * sy0
+            rhs[off + 3] = (mz_expl[f] - mz0) + dt * sz0
 
             jx0 += qm * mx0; jy0 += qm * my0; jz0 += qm * mz0
 
@@ -525,30 +547,117 @@ end
 
         @inbounds for f in 1:NF
             off = 3 * (f - 1)
+            ir = iFluidRho(Eq, f)
             imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f)
-            unew[imx] = base[imx] + dx_sol[off + 1]
-            unew[imy] = base[imy] + dx_sol[off + 2]
-            unew[imz] = base[imz] + dx_sol[off + 3]
-
-            # Exact 3D rotation of symmetric thermal pressure tensor about B
             ipxx = iFluidPxx(Eq, f); ipxy = iFluidPxy(Eq, f); ipxz = iFluidPxz(Eq, f)
             ipyy = iFluidPyy(Eq, f); ipyz = iFluidPyz(Eq, f); ipzz = iFluidPzz(Eq, f)
+
+            mx0 = base[imx]; my0 = base[imy]; mz0 = base[imz]
+            mx_n = mx0 + dx_sol[off + 1]
+            my_n = my0 + dx_sol[off + 2]
+            mz_n = mz0 + dx_sol[off + 3]
+            unew[imx] = mx_n; unew[imy] = my_n; unew[imz] = mz_n
+
+            mx_bar = om_b * mx0 + beta_stage * mx_n
+            my_bar = om_b * my0 + beta_stage * my_n
+            mz_bar = om_b * mz0 + beta_stage * mz_n
+            dmx = mx_n - mx_expl[f]
+            dmy = my_n - my_expl[f]
+            dmz = mz_n - mz_expl[f]
+            inv_rn = 1.0 / unew[ir]
+
+            pxx = exx_v[f] + (2.0 * mx_bar * dmx - mx_n * mx_n) * inv_rn
+            pxy = exy_v[f] + (mx_bar * dmy + my_bar * dmx - mx_n * my_n) * inv_rn
+            pxz = exz_v[f] + (mx_bar * dmz + mz_bar * dmx - mx_n * mz_n) * inv_rn
+            pyy = eyy_v[f] + (2.0 * my_bar * dmy - my_n * my_n) * inv_rn
+            pyz = eyz_v[f] + (my_bar * dmz + mz_bar * dmy - my_n * mz_n) * inv_rn
+            pzz = ezz_v[f] + (2.0 * mz_bar * dmz - mz_n * mz_n) * inv_rn
+
+            pxx, pxy, pxz, pyy, pyz, pzz, rep = _enforce_spd_pressure(pxx, pxy, pxz, pyy, pyz, pzz, phys.p_min)
+            rep && (is_bad = true)
+
+            # Exact 3D rotation of symmetric thermal pressure tensor about B_mid
             rxx, rxy, rxz, ryy, ryz, rzz = rotate_pressure_tensor(
-                unew[ipxx], unew[ipxy], unew[ipxz],
-                unew[ipyy], unew[ipyz], unew[ipzz],
+                pxx, pxy, pxz, pyy, pyz, pzz,
                 bx, by, bz, phys.q_over_m[f], dt,
             )
             unew[ipxx] = rxx; unew[ipxy] = rxy; unew[ipxz] = rxz
             unew[ipyy] = ryy; unew[ipyz] = ryz; unew[ipzz] = rzz
         end
+    else
+        @inbounds for f in 1:NF
+            ir = iFluidRho(Eq, f)
+            ipxx = iFluidPxx(Eq, f); ipxy = iFluidPxy(Eq, f); ipxz = iFluidPxz(Eq, f)
+            ipyy = iFluidPyy(Eq, f); ipyz = iFluidPyz(Eq, f); ipzz = iFluidPzz(Eq, f)
+            inv_rn = 1.0 / unew[ir]
+            mx_e = mx_expl[f]; my_e = my_expl[f]; mz_e = mz_expl[f]
+            pxx = exx_v[f] - mx_e * mx_e * inv_rn
+            pxy = exy_v[f] - mx_e * my_e * inv_rn
+            pxz = exz_v[f] - mx_e * mz_e * inv_rn
+            pyy = eyy_v[f] - my_e * my_e * inv_rn
+            pyz = eyz_v[f] - my_e * mz_e * inv_rn
+            pzz = ezz_v[f] - mz_e * mz_e * inv_rn
+            pxx, pxy, pxz, pyy, pyz, pzz, rep = _enforce_spd_pressure(pxx, pxy, pxz, pyy, pyz, pzz, phys.p_min)
+            rep && (is_bad = true)
+            unew[ipxx] = pxx; unew[ipxy] = pxy; unew[ipxz] = pxz
+            unew[ipyy] = pyy; unew[ipyz] = pyz; unew[ipzz] = pzz
+        end
     end
 
-    # 3. SSP-RK convex combination if !add_old && i_stage > 1
-    #    (Convex combination of SPD pressure tensors is guaranteed SPD)
+    # 3. SSP-RK conservative convex combination if !add_old && i_stage > 1
+    #    Combine (ρ, M, E_ij = P_ij + M_i M_j / ρ) conservatively: preserves exact total energy
+    #    AND guarantees SPD realizability by convexity of the realizable moment cone.
     if !add_old && stage.i_stage > 1
         c1 = rk_old_weight(stage)
-        @inbounds for n in 1:NV
-            unew[n] = c1 * u0[n] + (1.0 - c1) * unew[n]
+        c2 = 1.0 - c1
+        @inbounds for f in 1:NF
+            ir = iFluidRho(Eq, f)
+            imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f)
+            ipxx = iFluidPxx(Eq, f); ipxy = iFluidPxy(Eq, f); ipxz = iFluidPxz(Eq, f)
+            ipyy = iFluidPyy(Eq, f); ipyz = iFluidPyz(Eq, f); ipzz = iFluidPzz(Eq, f)
+
+            r0 = u0[ir]; r1 = unew[ir]
+            inv_r0 = 1.0 / max(1.0e-30, r0)
+            inv_r1 = 1.0 / max(1.0e-30, r1)
+            mx0 = u0[imx]; my0 = u0[imy]; mz0 = u0[imz]
+            mx1 = unew[imx]; my1 = unew[imy]; mz1 = unew[imz]
+
+            e0_xx = u0[ipxx] + mx0 * mx0 * inv_r0; e1_xx = unew[ipxx] + mx1 * mx1 * inv_r1
+            e0_xy = u0[ipxy] + mx0 * my0 * inv_r0; e1_xy = unew[ipxy] + mx1 * my1 * inv_r1
+            e0_xz = u0[ipxz] + mx0 * mz0 * inv_r0; e1_xz = unew[ipxz] + mx1 * mz1 * inv_r1
+            e0_yy = u0[ipyy] + my0 * my0 * inv_r0; e1_yy = unew[ipyy] + my1 * my1 * inv_r1
+            e0_yz = u0[ipyz] + my0 * mz0 * inv_r0; e1_yz = unew[ipyz] + my1 * mz1 * inv_r1
+            e0_zz = u0[ipzz] + mz0 * mz0 * inv_r0; e1_zz = unew[ipzz] + mz1 * mz1 * inv_r1
+
+            rc = c1 * r0 + c2 * r1
+            if !(rc > 0.0)
+                is_bad = true
+                rc = rho_floor
+            elseif phys.rho_min >= 0.0 && rc < phys.rho_min
+                rc = rho_floor
+            end
+            mxc = c1 * mx0 + c2 * mx1
+            myc = c1 * my0 + c2 * my1
+            mzc = c1 * mz0 + c2 * mz1
+            inv_rc = 1.0 / rc
+
+            unew[ir] = rc
+            unew[imx] = mxc; unew[imy] = myc; unew[imz] = mzc
+
+            pxx = c1 * e0_xx + c2 * e1_xx - mxc * mxc * inv_rc
+            pxy = c1 * e0_xy + c2 * e1_xy - mxc * myc * inv_rc
+            pxz = c1 * e0_xz + c2 * e1_xz - mxc * mzc * inv_rc
+            pyy = c1 * e0_yy + c2 * e1_yy - myc * myc * inv_rc
+            pyz = c1 * e0_yz + c2 * e1_yz - myc * mzc * inv_rc
+            pzz = c1 * e0_zz + c2 * e1_zz - mzc * mzc * inv_rc
+            pxx, pxy, pxz, pyy, pyz, pzz, rep = _enforce_spd_pressure(pxx, pxy, pxz, pyy, pyz, pzz, phys.p_min)
+            rep && (is_bad = true)
+
+            unew[ipxx] = pxx; unew[ipxy] = pxy; unew[ipxz] = pxz
+            unew[ipyy] = pyy; unew[ipyz] = pyz; unew[ipzz] = pzz
+        end
+        @inbounds for n in iBx(Eq):iHypE(Eq)
+            unew[n] = c1 * u0[n] + c2 * unew[n]
         end
     end
 
@@ -582,7 +691,9 @@ Preserves `Tr(P_s)` and SPD realizability identically for arbitrary `ν_s Δt`.
         phys::TenMomentPhysics{NF, NV}, u::SVector{NV, Float64}, dt::Float64,
     )::SVector{NV, Float64} where {NF, NV}
     Eq = TenMomentEq{NF}
+    dt > 0.0 || return u
     out = MVector{NV, Float64}(u)
+    rho_floor = phys.rho_min > 0.0 ? phys.rho_min : 1.0e-30
     @inbounds for f in 1:NF
         k0_f = abs(phys.k0[f])
         nu0_f = max(0.0, phys.nu_iso[f])
@@ -592,7 +703,7 @@ Preserves `Tr(P_s)` and SPD realizability identically for arbitrary `ν_s Δt`.
         ipxx = iFluidPxx(Eq, f); ipxy = iFluidPxy(Eq, f); ipxz = iFluidPxz(Eq, f)
         ipyy = iFluidPyy(Eq, f); ipyz = iFluidPyz(Eq, f); ipzz = iFluidPzz(Eq, f)
 
-        rho = max(phys.rho_min, out[ir])
+        rho = max(rho_floor, out[ir])
         pxx = out[ipxx]; pxy = out[ipxy]; pxz = out[ipxz]
         pyy = out[ipyy]; pyz = out[ipyz]; pzz = out[ipzz]
         p_iso = (pxx + pyy + pzz) / 3.0
