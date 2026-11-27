@@ -70,7 +70,7 @@ Biot-Savart integration over all true leaf cells with `r >= r_min`:
 function compute_ground_mag(
         solver::FluidSolver{Eq}, station_xyz::NTuple{3, Float64};
         r_min::Float64 = 0.0,
-    )::SVector{3, Float64} where {Eq <: AbstractSingleFluidMhd}
+    )::SVector{3, Float64} where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq, AbstractMomentMaxwellEq}}
     dbx = 0.0; dby = 0.0; dbz = 0.0
     inv4pi = 1.0 / (4π)
     active = solver.grid.active_dirs
@@ -141,7 +141,7 @@ with arc-length step `ds` in direction `dir ∈ (+1, -1)`.
 function trace_field_line(
         solver::FluidSolver{Eq}, start_xyz::NTuple{3, Float64};
         ds::Float64 = 0.1, max_steps::Int = 200, dir::Int = 1,
-    )::Vector{NTuple{3, Float64}} where {Eq <: AbstractSingleFluidMhd}
+    )::Vector{NTuple{3, Float64}} where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq, AbstractMomentMaxwellEq}}
     plo = AMReX.prob_lo(solver.grid, 0)
     phi = AMReX.prob_hi(solver.grid, 0)
     pts = NTuple{3, Float64}[start_xyz]

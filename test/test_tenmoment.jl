@@ -493,4 +493,57 @@
             phys1.fixed_state[iFluidPyy(Eq1, 1)], phys1.fixed_state[iFluidPyz(Eq1, 1)], phys1.fixed_state[iFluidPzz(Eq1, 1)],
         )
     end
+
+    @testset "Diagnostics (compute_ground_mag & trace_field_line)" begin
+        Eq = TenMomentEq{2}
+        grid = FluidGrid(
+            GridConfig(
+                n_cells = (16, 16, 1),
+                prob_lo = (-4.0, -4.0, 0.0), prob_hi = (4.0, 4.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 8,
+            )
+        )
+        phys = TenMomentPhysics(Eq; q_over_m = (1.0, -25.0), c_light = 5.0)
+        solver = FluidSolver(grid, phys)
+
+        # 1. Uniform oblique B = (0.6, 0.8, 0.0): curl B = 0 and linear field-line trace
+        init_state!(
+            solver, (x, y, z) -> SVector{28, Float64}(
+                1.0, 0.0, 0.0, 0.0, 0.4, 0.0, 0.0, 0.4, 0.0, 0.4,
+                0.04, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.3, 0.0, 0.3,
+                0.6, 0.8, 0.0,
+                0.0, 0.0, 0.0,
+                0.0, 0.0,
+            )
+        )
+        db_zero = compute_ground_mag(solver, (0.5, 0.5, 0.5); r_min = 0.5)
+        @test all(isfinite, db_zero)
+        @test maximum(abs, db_zero) < 1.0e-12
+
+        pts_fwd = trace_field_line(solver, (0.0, 0.0, 0.5); ds = 0.2, max_steps = 5, dir = 1)
+        @test length(pts_fwd) == 6
+        @test isapprox(pts_fwd[end][1], 0.6; atol = 1.0e-12)
+        @test isapprox(pts_fwd[end][2], 0.8; atol = 1.0e-12)
+        pts_bwd = trace_field_line(solver, (0.0, 0.0, 0.5); ds = 0.2, max_steps = 5, dir = -1)
+        @test length(pts_bwd) == 6
+        @test isapprox(pts_bwd[end][1], -0.6; atol = 1.0e-12)
+        @test isapprox(pts_bwd[end][2], -0.8; atol = 1.0e-12)
+
+        # 2. Non-uniform B with Jz = dBy/dx != 0: Biot-Savart yields finite non-zero (dBx, dBy, 0)
+        init_state!(
+            solver, (x, y, z) -> SVector{28, Float64}(
+                1.0, 0.0, 0.0, 0.0, 0.4, 0.02, 0.0, 0.35, 0.0, 0.45,
+                0.04, 0.0, 0.0, 0.0, 0.3, -0.01, 0.0, 0.35, 0.0, 0.25,
+                0.5, 0.2 * sin(π * x / 4.0), 0.0,
+                0.0, 0.0, 0.0,
+                0.0, 0.0,
+            )
+        )
+        db = compute_ground_mag(solver, (0.5, 0.5, 0.5); r_min = 0.5)
+        @test all(isfinite, db)
+        @test hypot(db[1], db[2]) > 1.0e-4
+        @test abs(db[3]) < 1.0e-14
+        pts = trace_field_line(solver, (0.0, 0.0, 0.5); ds = 0.2, max_steps = 10)
+        @test length(pts) >= 2
+    end
 end
