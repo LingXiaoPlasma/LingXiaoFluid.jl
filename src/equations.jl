@@ -87,11 +87,21 @@ Six-moment multi-fluid plasma with anisotropic parallel pressure per fluid + Max
 """
 struct SixMomentEq{NF} <: AbstractEquation end
 
+"""
+    TenMomentEq{NF}
+
+Ten-moment multi-fluid plasma with full symmetric pressure tensor per fluid
+(`Rho, Mx, My, Mz, Pxx, Pxy, Pxz, Pyy, Pyz, Pzz`) coupled to Maxwell's equations
+(`Bx, By, Bz, Ex, Ey, Ez, HypB, HypE`), following the Gkeyll multi-fluid model.
+"""
+struct TenMomentEq{NF} <: AbstractEquation end
+
 # Convenience aliases matching C++ FLX equation names
 const MhdHpOpEq = MhdMultiSpeciesEq{2}
 const MultiIon2Eq = MultiIonEq{2, false}
 const MultiIonPeEq = MultiIonEq{2, true}
 const ThreeIonFluidPeEq = MultiIonEq{3, true}
+const AbstractMomentMaxwellEq = Union{FiveMomentEq, SixMomentEq, TenMomentEq}
 
 # ==============================================================================
 # Default Trait Queries (compile-time constants)
@@ -106,6 +116,7 @@ const ThreeIonFluidPeEq = MultiIonEq{3, true}
 @inline eq_name(::Type{MultiIonEq{NF, UsePe}}) where {NF, UsePe} = UsePe ? "MultiIon($NF)+Pe" : "MultiIon($NF)"
 @inline eq_name(::Type{FiveMomentEq{NF}}) where {NF} = "FiveMoment($NF)"
 @inline eq_name(::Type{SixMomentEq{NF}}) where {NF} = "SixMoment($NF)"
+@inline eq_name(::Type{TenMomentEq{NF}}) where {NF} = "TenMoment($NF)"
 
 @inline nvar(::Type{ScalarEq})::Int = 1
 @inline nvar(::Type{MhdEq})::Int = 8
@@ -117,8 +128,10 @@ const ThreeIonFluidPeEq = MultiIonEq{3, true}
 @inline nvar(::Type{MultiIonEq{NF, UsePe}}) where {NF, UsePe} = 5 * NF + 3 + (UsePe ? 1 : 0)
 @inline nvar(::Type{FiveMomentEq{NF}}) where {NF} = 5 * NF + 8
 @inline nvar(::Type{SixMomentEq{NF}}) where {NF} = 6 * NF + 8
+@inline nvar(::Type{TenMomentEq{NF}}) where {NF} = 10 * NF + 8
 
-# Number of flux components (for MHD/multi-fluid, adds energy flux per fluid beyond nvar)
+# Number of flux components (for MHD/multi-fluid, adds energy flux per fluid beyond nvar;
+# for TenMomentEq the 6 conservative second-moment tensor fluxes already carry total energy)
 @inline nflux(::Type{ScalarEq})::Int = 1
 @inline nflux(::Type{MhdEq})::Int = 9
 @inline nflux(::Type{MhdHypEq})::Int = 10
@@ -129,11 +142,13 @@ const ThreeIonFluidPeEq = MultiIonEq{3, true}
 @inline nflux(::Type{MultiIonEq{NF, UsePe}}) where {NF, UsePe} = nvar(MultiIonEq{NF, UsePe}) + NF
 @inline nflux(::Type{FiveMomentEq{NF}}) where {NF} = nvar(FiveMomentEq{NF}) + NF
 @inline nflux(::Type{SixMomentEq{NF}}) where {NF} = nvar(SixMomentEq{NF}) + NF
+@inline nflux(::Type{TenMomentEq{NF}}) where {NF} = nvar(TenMomentEq{NF})
 
 @inline nfluid(::Type{<:AbstractEquation})::Int = 1
 @inline nfluid(::Type{MultiIonEq{NF, UsePe}}) where {NF, UsePe} = NF
 @inline nfluid(::Type{FiveMomentEq{NF}}) where {NF} = NF
 @inline nfluid(::Type{SixMomentEq{NF}}) where {NF} = NF
+@inline nfluid(::Type{TenMomentEq{NF}}) where {NF} = NF
 
 @inline nspecies(::Type{<:AbstractEquation})::Int = 0
 @inline nspecies(::Type{MhdMultiSpeciesEq{NS}}) where {NS} = NS
@@ -146,6 +161,7 @@ const ThreeIonFluidPeEq = MultiIonEq{3, true}
 @inline use_hyp(::Type{MhdHypPeEq})::Bool = true
 @inline use_hyp(::Type{FiveMomentEq{NF}}) where {NF} = true
 @inline use_hyp(::Type{SixMomentEq{NF}}) where {NF} = true
+@inline use_hyp(::Type{TenMomentEq{NF}}) where {NF} = true
 
 @inline use_pe(::Type{<:AbstractEquation})::Bool = false
 @inline use_pe(::Type{MhdPeEq})::Bool = true
@@ -155,6 +171,7 @@ const ThreeIonFluidPeEq = MultiIonEq{3, true}
 @inline use_aniso(::Type{<:AbstractEquation})::Bool = false
 @inline use_aniso(::Type{MhdAnisoPEq})::Bool = true
 @inline use_aniso(::Type{SixMomentEq{NF}}) where {NF} = true
+@inline use_aniso(::Type{TenMomentEq{NF}}) where {NF} = true
 
 # ==============================================================================
 # 1-Based Component Indices (for Julia OffsetArray 4th dimension)
@@ -253,6 +270,28 @@ const AbstractSingleFluidMhd = Union{MhdEq, MhdHypEq, MhdPeEq, MhdHypPeEq, MhdAn
 @inline iHypB(::Type{SixMomentEq{NF}}) where {NF} = 6 * NF + 7
 @inline iHypE(::Type{SixMomentEq{NF}}) where {NF} = 6 * NF + 8
 
+# TenMomentEq{NF} layout:
+#   Fluid f in 1..NF: (10*(f-1)+1 .. 10*f) -> Rho, Mx, My, Mz, Pxx, Pxy, Pxz, Pyy, Pyz, Pzz
+#   Fields: Bx, By, Bz, Ex, Ey, Ez, HypB, HypE -> 10*NF + 1 .. 10*NF + 8
+@inline iFluidRho(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 1
+@inline iFluidMx(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 2
+@inline iFluidMy(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 3
+@inline iFluidMz(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 4
+@inline iFluidPxx(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 5
+@inline iFluidPxy(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 6
+@inline iFluidPxz(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 7
+@inline iFluidPyy(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 8
+@inline iFluidPyz(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 9
+@inline iFluidPzz(::Type{TenMomentEq{NF}}, f::Int) where {NF} = 10 * (f - 1) + 10
+@inline iBx(::Type{TenMomentEq{NF}}) where {NF} = 10 * NF + 1
+@inline iBy(::Type{TenMomentEq{NF}}) where {NF} = 10 * NF + 2
+@inline iBz(::Type{TenMomentEq{NF}}) where {NF} = 10 * NF + 3
+@inline iEx(::Type{TenMomentEq{NF}}) where {NF} = 10 * NF + 4
+@inline iEy(::Type{TenMomentEq{NF}}) where {NF} = 10 * NF + 5
+@inline iEz(::Type{TenMomentEq{NF}}) where {NF} = 10 * NF + 6
+@inline iHypB(::Type{TenMomentEq{NF}}) where {NF} = 10 * NF + 7
+@inline iHypE(::Type{TenMomentEq{NF}}) where {NF} = 10 * NF + 8
+
 # Variable names for I/O (IDL .out and AMReX plotfiles)
 var_names(::Type{ScalarEq}) = ("Rho",)
 var_names(::Type{MhdEq}) = ("Rho", "Mx", "My", "Mz", "Bx", "By", "Bz", "p")
@@ -289,6 +328,19 @@ function var_names(::Type{SixMomentEq{NF}}) where {NF}
     names = String[]
     for f in 1:NF
         push!(names, "Rho$(f)", "Mx$(f)", "My$(f)", "Mz$(f)", "Ppar$(f)", "p$(f)")
+    end
+    push!(names, "Bx", "By", "Bz", "Ex", "Ey", "Ez", "HypB", "HypE")
+    return Tuple(names)
+end
+
+function var_names(::Type{TenMomentEq{NF}}) where {NF}
+    names = String[]
+    for f in 1:NF
+        push!(
+            names,
+            "Rho$(f)", "Mx$(f)", "My$(f)", "Mz$(f)",
+            "Pxx$(f)", "Pxy$(f)", "Pxz$(f)", "Pyy$(f)", "Pyz$(f)", "Pzz$(f)",
+        )
     end
     push!(names, "Bx", "By", "Bz", "Ex", "Ey", "Ez", "HypB", "HypE")
     return Tuple(names)

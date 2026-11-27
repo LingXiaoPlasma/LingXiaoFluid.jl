@@ -60,14 +60,15 @@ export BCConfig, GridConfig, AmrConfig, SolverConfig
 export AbstractUnitSystem, NormalizedUnits, MhdUnits, PlanetaryMhdUnits
 export QUANTITY_KINDS, to_code, to_physical
 
-export AbstractEquation, AbstractSingleFluidMhd
+export AbstractEquation, AbstractSingleFluidMhd, AbstractMomentMaxwellEq
 export ScalarEq, MhdEq, MhdHypEq, MhdPeEq, MhdHypPeEq, MhdAnisoPEq
 export MhdMultiSpeciesEq, MhdHpOpEq
 export MultiIonEq, MultiIon2Eq, MultiIonPeEq, ThreeIonFluidPeEq
-export FiveMomentEq
+export FiveMomentEq, SixMomentEq, TenMomentEq
 export eq_name, nvar, nflux, nfluid, nspecies, use_b, use_hyp, use_pe, use_aniso, var_names
 export iRho, iSp0, iRhoUx, iRhoUy, iRhoUz, iBx, iBy, iBz, iP, iHyp, iPe, iPpar, iEnergy
 export iFluidRho, iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidPpar
+export iFluidPxx, iFluidPxy, iFluidPxz, iFluidPyy, iFluidPyz, iFluidPzz
 export iEx, iEy, iEz, iHypB, iHypE
 
 export FluidGrid, n_levels, face_box_array, cell_volume, inv_cell_volume, cell_center

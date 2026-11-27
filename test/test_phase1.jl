@@ -41,12 +41,26 @@
         @test @inferred(nvar(MultiIonPeEq)) == 14
         @test @inferred(nvar(ThreeIonFluidPeEq)) == 19
         @test @inferred(nvar(FiveMomentEq{2})) == 18
-        @test @inferred(nvar(LingXiaoFluid.SixMomentEq{2})) == 20
+        @test @inferred(nvar(SixMomentEq{2})) == 20
+        @test @inferred(nflux(SixMomentEq{2})) == 22
+        @test @inferred(nvar(TenMomentEq{2})) == 28
+        @test @inferred(nflux(TenMomentEq{2})) == 28
+        @test @inferred(nfluid(SixMomentEq{2})) == 2
+        @test @inferred(nfluid(TenMomentEq{2})) == 2
+        @test use_aniso(SixMomentEq{2})
+        @test use_aniso(TenMomentEq{2})
+        @test use_hyp(SixMomentEq{2})
+        @test use_hyp(TenMomentEq{2})
 
         @test length(var_names(MhdEq)) == nvar(MhdEq)
         @test length(var_names(MhdHypPeEq)) == nvar(MhdHypPeEq)
         @test length(var_names(ThreeIonFluidPeEq)) == nvar(ThreeIonFluidPeEq)
-        @test length(var_names(LingXiaoFluid.SixMomentEq{2})) == nvar(LingXiaoFluid.SixMomentEq{2})
+        @test length(var_names(SixMomentEq{2})) == nvar(SixMomentEq{2})
+        @test length(var_names(TenMomentEq{2})) == nvar(TenMomentEq{2})
+        @test iFluidPxx(TenMomentEq{2}, 2) == 15
+        @test iFluidPzz(TenMomentEq{2}, 2) == 20
+        @test iBx(TenMomentEq{2}) == 21
+        @test iHypE(TenMomentEq{2}) == 28
     end
 
     @testset "FluidGrid 2D AMR & Body Mask" begin
