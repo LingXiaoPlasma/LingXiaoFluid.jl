@@ -267,3 +267,69 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Union{Fi
     end
     return nothing
 end
+
+function _reflux_level!(solver::FluidSolver{TenMomentEq{NF}}, lev::Int) where {NF}
+    Eq = TenMomentEq{NF}
+    nv = nvar(Eq)
+    phys = solver.phys
+    st_mf = solver.state_new[lev + 1]
+    with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nv, 0; init_val = 0.0) do cons_mf
+        # Pack conservative second-moment tensor P_ij + M_i M_j / rho
+        AMReX.each_fab(st_mf) do mfi, vbx, u_arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            c_arr = AMReX.array4(cons_mf, mfi)
+            @inbounds for k in rz, j in ry, i in rx
+                for n in 1:nv
+                    c_arr[i, j, k, n] = u_arr[i, j, k, n]
+                end
+                for f in 1:NF
+                    inv_r = 1.0 / max(1.0e-30, u_arr[i, j, k, iFluidRho(Eq, f)])
+                    mx = u_arr[i, j, k, iFluidMx(Eq, f)]
+                    my = u_arr[i, j, k, iFluidMy(Eq, f)]
+                    mz = u_arr[i, j, k, iFluidMz(Eq, f)]
+                    c_arr[i, j, k, iFluidPxx(Eq, f)] += mx * mx * inv_r
+                    c_arr[i, j, k, iFluidPxy(Eq, f)] += mx * my * inv_r
+                    c_arr[i, j, k, iFluidPxz(Eq, f)] += mx * mz * inv_r
+                    c_arr[i, j, k, iFluidPyy(Eq, f)] += my * my * inv_r
+                    c_arr[i, j, k, iFluidPyz(Eq, f)] += my * mz * inv_r
+                    c_arr[i, j, k, iFluidPzz(Eq, f)] += mz * mz * inv_r
+                end
+            end
+        end
+
+        AMReX.reflux!(solver.flux_regs[lev + 1], cons_mf; srccomp = 0, destcomp = 0, numcomp = nv)
+
+        # Unpack back to thermal pressure tensor P_ij = E_ij - M_i M_j / rho with SPD enforcement
+        AMReX.each_fab(st_mf) do mfi2, vbx, u_arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            c_arr = AMReX.array4(cons_mf, mfi2)
+            @inbounds for k in rz, j in ry, i in rx
+                for n in 1:nv
+                    u_arr[i, j, k, n] = c_arr[i, j, k, n]
+                end
+                for f in 1:NF
+                    rho = max(phys.rho_min, c_arr[i, j, k, iFluidRho(Eq, f)])
+                    u_arr[i, j, k, iFluidRho(Eq, f)] = rho
+                    inv_r = 1.0 / rho
+                    mx = c_arr[i, j, k, iFluidMx(Eq, f)]
+                    my = c_arr[i, j, k, iFluidMy(Eq, f)]
+                    mz = c_arr[i, j, k, iFluidMz(Eq, f)]
+                    pxx = c_arr[i, j, k, iFluidPxx(Eq, f)] - mx * mx * inv_r
+                    pxy = c_arr[i, j, k, iFluidPxy(Eq, f)] - mx * my * inv_r
+                    pxz = c_arr[i, j, k, iFluidPxz(Eq, f)] - mx * mz * inv_r
+                    pyy = c_arr[i, j, k, iFluidPyy(Eq, f)] - my * my * inv_r
+                    pyz = c_arr[i, j, k, iFluidPyz(Eq, f)] - my * mz * inv_r
+                    pzz = c_arr[i, j, k, iFluidPzz(Eq, f)] - mz * mz * inv_r
+                    pxx, pxy, pxz, pyy, pyz, pzz, _ = _enforce_spd_pressure(pxx, pxy, pxz, pyy, pyz, pzz, phys.p_min)
+                    u_arr[i, j, k, iFluidPxx(Eq, f)] = pxx
+                    u_arr[i, j, k, iFluidPxy(Eq, f)] = pxy
+                    u_arr[i, j, k, iFluidPxz(Eq, f)] = pxz
+                    u_arr[i, j, k, iFluidPyy(Eq, f)] = pyy
+                    u_arr[i, j, k, iFluidPyz(Eq, f)] = pyz
+                    u_arr[i, j, k, iFluidPzz(Eq, f)] = pzz
+                end
+            end
+        end
+    end
+    return nothing
+end

@@ -210,3 +210,84 @@ function (ic::SixMomentShockTubeIC)(x::Float64, y::Float64, z::Float64)::SVector
         0.0, 0.0,
     )
 end
+
+"""
+    TenMomentShockTubeIC(; x0=0.0, mass_ratio=25.0)
+
+1D ion-electron ten-moment Brio-Wu shock tube along `x` (Hakim 2008 / Gkeyll benchmark).
+Returns a 28-component primitive state for `TenMomentEq{2}`.
+"""
+Base.@kwdef struct TenMomentShockTubeIC <: AbstractInitialCondition
+    x0::Float64 = 0.0
+    mass_ratio::Float64 = 25.0
+end
+
+function (ic::TenMomentShockTubeIC)(x::Float64, y::Float64, z::Float64)::SVector{28, Float64}
+    inv_mr = 1.0 / ic.mass_ratio
+    if x < ic.x0
+        rho_i = 1.0; p_i = 0.5; rho_e = rho_i * inv_mr; p_e = 0.5
+        bx = 0.75; by = 1.0
+    else
+        rho_i = 0.125; p_i = 0.05; rho_e = rho_i * inv_mr; p_e = 0.05
+        bx = 0.75; by = -1.0
+    end
+    return SVector{28, Float64}(
+        rho_i, 0.0, 0.0, 0.0, p_i, 0.0, 0.0, p_i, 0.0, p_i,
+        rho_e, 0.0, 0.0, 0.0, p_e, 0.0, 0.0, p_e, 0.0, p_e,
+        bx, by, 0.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0,
+    )
+end
+
+"""
+    TenMomentGemReconnectIC(; B0=1.0, lambda=0.5, psi0=0.1, Lx=25.6, Ly=12.8,
+                              n0=1.0, n_bg=0.2, mass_ratio=25.0, Ti_over_Te=5.0)
+
+2D GEM magnetic reconnection Harris sheet equilibrium for `TenMomentEq{2}` (Wang et al. 2015,
+Gkeyll 10-moment benchmark) with exact two-fluid diamagnetic current balance for ions and
+electrons (`E = 0`, `P_ij = p_s δ_ij`, `J_z,i / J_z,e = T_i / T_e`).
+"""
+Base.@kwdef struct TenMomentGemReconnectIC <: AbstractInitialCondition
+    B0::Float64 = 1.0
+    lambda::Float64 = 0.5
+    psi0::Float64 = 0.1
+    Lx::Float64 = 25.6
+    Ly::Float64 = 12.8
+    n0::Float64 = 1.0
+    n_bg::Float64 = 0.2
+    mass_ratio::Float64 = 25.0
+    Ti_over_Te::Float64 = 5.0
+end
+
+function (ic::TenMomentGemReconnectIC)(x::Float64, y::Float64, z::Float64)::SVector{28, Float64}
+    s = sech(y / ic.lambda)
+    s2 = s * s
+    n = ic.n_bg + ic.n0 * s2
+    rho_i = n
+    rho_e = n / ic.mass_ratio
+
+    p_tot = 0.5 * ic.B0 * ic.B0 * (n / ic.n0)
+    fi = ic.Ti_over_Te / (1.0 + ic.Ti_over_Te)
+    fe = 1.0 / (1.0 + ic.Ti_over_Te)
+    p_i = fi * p_tot
+    p_e = fe * p_tot
+
+    # Harris sheet current J_z = -∂_y B_x = -(B0 / lambda) sech^2(y / lambda)
+    jz = -(ic.B0 / ic.lambda) * s2
+    uz_i = fi * jz / n
+    uz_e = -fe * jz / n
+
+    kx = 2π / ic.Lx
+    ky = π / ic.Ly
+    bx = ic.B0 * tanh(y / ic.lambda) - ic.psi0 * ky * cos(kx * x) * sin(ky * y)
+    by = ic.psi0 * kx * sin(kx * x) * cos(ky * y)
+
+    return SVector{28, Float64}(
+        rho_i, 0.0, 0.0, uz_i, p_i, 0.0, 0.0, p_i, 0.0, p_i,
+        rho_e, 0.0, 0.0, uz_e, p_e, 0.0, 0.0, p_e, 0.0, p_e,
+        bx, by, 0.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0,
+    )
+end

@@ -44,6 +44,7 @@ include("io.jl")
 include("physics_multiion.jl")
 include("physics_fivemoment.jl")
 include("physics_sixmoment.jl")
+include("physics_tenmoment.jl")
 include("planet.jl")
 include("diagnostics.jl")
 include("semi_implicit.jl")
@@ -84,15 +85,15 @@ export AbstractFluxScheme, RusanovFlux, LindeFlux, SokolovFlux, HlldFlux
 export make_flux_scheme, hll_combine
 
 export AbstractPhysics, StageInfo, ScalarPhysics, MhdPhysics, MultiIonPhysics
-export FiveMomentPhysics, SixMomentPhysics
+export FiveMomentPhysics, SixMomentPhysics, TenMomentPhysics
 export nface_comp, icmax, eval_b0, cons_to_prim, prim_to_cons_state
 export fast_speed, physical_flux, face_flux, update_cell, after_step_cell
-export correct_electron_fluid!
+export correct_electron_fluid!, is_spd_pressure, rotate_pressure_tensor
 
 export apply_outer_bc!, apply_body_bc!
 export AbstractInitialCondition, ScalarAdvectionIC, ShockTubeIC, AlfvenWaveIC
 export OrszagTangIC, MhdBlastIC, GemReconnectIC, extend_mhd_prim
-export SixMomentShockTubeIC
+export SixMomentShockTubeIC, TenMomentShockTubeIC, TenMomentGemReconnectIC
 
 export FluidSolver, init_state!, fill_ghost_cells!, compute_fluxes!, replace_coarse_fluxes!
 export update_cells!, average_down!, after_step!, compute_dt, advance!, step!, run!

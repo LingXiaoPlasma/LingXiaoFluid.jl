@@ -417,4 +417,28 @@
         @test isfile(outpath) && filesize(outpath) > 0
         rm(outdir; recursive = true, force = true)
     end
+
+    @testset "3D SixMoment, SSP-RK2 & 8-Wave div B Source Edge Cases" begin
+        Eq = SixMomentEq{2}
+        grid = FluidGrid(GridConfig(n_cells = (8, 8, 8), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true), max_grid_size = 8))
+        phys = SixMomentPhysics(Eq; q_over_m = (1.0, -25.0), c_light = 5.0, use_divb_source = true)
+        scfg = SolverConfig(n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_MINMOD, n_stage = 2, is_half_step = false, cfl = 0.3, use_fofc = true)
+        solver = FluidSolver(grid, phys; solver_cfg = scfg)
+        init_state!(
+            solver, (x, y, z) -> begin
+                s = 0.05 * sin(2π * z)
+                SVector{20, Float64}(
+                    1.0, 0.0, 0.0, s, 0.25, 0.2,
+                    0.04, 0.0, 0.0, -s, 0.15, 0.2,
+                    0.3, 0.2, 0.5 + 0.05 * sin(2π * x),
+                    0.0, 0.0, 0.0, 0.0, 0.0,
+                )
+            end
+        )
+        t0 = compute_totals(solver)
+        run!(solver; max_steps = 3)
+        t1 = compute_totals(solver)
+        @test isapprox(t1.mass, t0.mass; rtol = 1.0e-10)
+        @test isfinite(t1.total_energy)
+    end
 end

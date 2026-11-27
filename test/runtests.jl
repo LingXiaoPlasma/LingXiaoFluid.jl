@@ -29,6 +29,7 @@ const TEST_SUITES = [
     ("mhd_physics", "test_mhd_physics.jl", ["mhd", "shock", "alfven", "ot", "blast", "subcycling", "io"]),
     ("phase3", "test_phase3.jl", ["phase3", "multiion", "fivemoment", "implicit", "semi_implicit", "param", "diagnostics", "fleks"]),
     ("sixmoment", "test_sixmoment.jl", ["sixmoment", "6moment", "aniso"]),
+    ("tenmoment", "test_tenmoment.jl", ["tenmoment", "10moment", "gkeyll"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})
