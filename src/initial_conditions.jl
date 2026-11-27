@@ -177,3 +177,36 @@ end
 @inline function extend_mhd_prim(::Type{MhdAnisoPEq}, w8::SVector{8, Float64}; pe_frac::Float64 = 0.5)
     return SVector{9, Float64}(w8[1], w8[2], w8[3], w8[4], w8[5], w8[6], w8[7], w8[8], w8[8])
 end
+
+"""
+    SixMomentShockTubeIC(; x0=0.0, mass_ratio=100.0, aniso_ratio=1.0)
+
+1D ion-electron six-moment Brio-Wu shock tube along `x` (matching C++ FLX `sm_shock.in` /
+BATS-R-US `Param/SIXMOMENT/PARAM.in.shock`). Returns a 20-component primitive state for
+`SixMomentEq{2}`: `(Rho1, ux1, uy1, uz1, Ppar1, P1, Rho2, ..., P2, Bx..Bz, Ex..Ez, HypB, HypE)`.
+"""
+Base.@kwdef struct SixMomentShockTubeIC <: AbstractInitialCondition
+    x0::Float64 = 0.0
+    mass_ratio::Float64 = 100.0
+    aniso_ratio::Float64 = 1.0
+end
+
+function (ic::SixMomentShockTubeIC)(x::Float64, y::Float64, z::Float64)::SVector{20, Float64}
+    inv_mr = 1.0 / ic.mass_ratio
+    if x < ic.x0
+        rho_i = 1.0; p_i = 0.5e-4; ppar_i = ic.aniso_ratio * p_i
+        rho_e = rho_i * inv_mr; p_e = 0.5e-4; ppar_e = ic.aniso_ratio * p_e
+        bx = 0.75e-2; by = 1.0e-2
+    else
+        rho_i = 0.125; p_i = 0.05e-4; ppar_i = ic.aniso_ratio * p_i
+        rho_e = rho_i * inv_mr; p_e = 0.05e-4; ppar_e = ic.aniso_ratio * p_e
+        bx = 0.75e-2; by = -1.0e-2
+    end
+    return SVector{20, Float64}(
+        rho_i, 0.0, 0.0, 0.0, ppar_i, p_i,
+        rho_e, 0.0, 0.0, 0.0, ppar_e, p_e,
+        bx, by, 0.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0,
+    )
+end
