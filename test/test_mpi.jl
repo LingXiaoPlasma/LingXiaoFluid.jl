@@ -1,5 +1,5 @@
 # Multi-rank MPI verification script for LingXiaoFluid.jl
-# Run with: mpirun -np 4 julia --project=LingXiaoFluid.jl LingXiaoFluid.jl/test/test_mpi.jl
+# Run with: julia --project=LingXiaoFluid.jl -e 'using AMReX; run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=LingXiaoFluid.jl LingXiaoFluid.jl/test/test_mpi.jl`)'
 
 using Test
 using StaticArrays
@@ -143,10 +143,10 @@ try
         @testset "MPI ($nprocs ranks) SixMomentEq{2} Conservation & Realizability" begin
             @test isapprox(m6_t1.mass, m6_t0.mass; rtol = 1.0e-11)
             @test isfinite(m6_t1.total_energy) && m6_t1.total_energy > 0.0
-            @test isapprox(m6_t1.total_energy, m6_t0.total_energy; rtol = 5.0e-2)
+            @test isapprox(m6_t1.total_energy, m6_t0.total_energy; rtol = 5.0e-3)
             @test m6_bad_total == 0.0
-            @test all(isfinite, m6_db) && hypot(m6_db[1], m6_db[2]) > 0.0
-            @test length(m6_pts) >= 2
+            @test all(isfinite, m6_db) && hypot(m6_db[1], m6_db[2]) > 0.1
+            @test length(m6_pts) == 7 && m6_pts[end][1] > 0.5
             println("MPI ($nprocs ranks) SixMomentEq{2} PASSED: mass=$(m6_t1.mass), E=$(m6_t1.total_energy)")
         end
     end
@@ -218,11 +218,88 @@ try
         @testset "MPI ($nprocs ranks) TenMomentEq{2} Conservation & SPD Realizability" begin
             @test isapprox(m10_t1.mass, m10_t0.mass; rtol = 1.0e-11)
             @test isfinite(m10_t1.total_energy) && m10_t1.total_energy > 0.0
-            @test isapprox(m10_t1.total_energy, m10_t0.total_energy; rtol = 5.0e-2)
+            @test isapprox(m10_t1.total_energy, m10_t0.total_energy; rtol = 5.0e-3)
             @test m10_bad_total == 0.0
-            @test all(isfinite, m10_db) && hypot(m10_db[1], m10_db[2]) > 0.0
-            @test length(m10_pts) >= 2
+            @test all(isfinite, m10_db) && hypot(m10_db[1], m10_db[2]) > 0.1
+            @test length(m10_pts) == 7 && m10_pts[end][1] > 0.5
             println("MPI ($nprocs ranks) TenMomentEq{2} PASSED: mass=$(m10_t1.mass), E=$(m10_t1.total_energy)")
+        end
+    end
+    AMReX.parallel_barrier()
+
+    # Multi-rank 2-level AMR subcycling regression test (YAFluxRegister refluxing + AMR diagnostics)
+    amr_cfg = GridConfig(
+        n_cells = (16, 16, 1),
+        prob_lo = (-1.0, -1.0, 0.0),
+        prob_hi = (1.0, 1.0, 1.0),
+        is_periodic = (true, true, true),
+        max_level = 1,
+        max_grid_size = 8,
+    )
+    amr_shapes = AbstractGeoShape[BoxShape((-0.5, -0.5, -1.0), (0.5, 0.5, 2.0))]
+    amr_scfg = SolverConfig(
+        n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_MINMOD,
+        n_stage = 2, is_half_step = true, cfl = 0.25, use_subcycling = true,
+    )
+
+    m6_amr_grid = FluidGrid(amr_cfg; refine_shapes = amr_shapes)
+    m6_amr_solver = FluidSolver(m6_amr_grid, m6_phys; solver_cfg = amr_scfg)
+    init_state!(
+        m6_amr_solver, (x, y, z) -> begin
+            rho1 = 1.0 + 0.1 * sin(π * x) * cos(π * y)
+            p1 = 0.3 + 0.05 * cos(π * x)
+            p2 = 0.2 + 0.04 * sin(π * y)
+            SVector{20, Float64}(
+                rho1, 0.1 * cos(π * y), 0.1 * sin(π * x), 0.0, 1.2 * p1, p1,
+                rho1 / 25.0, 0.1 * cos(π * y), 0.1 * sin(π * x), 0.0, 0.8 * p2, p2,
+                0.5 + 0.1 * sin(π * y), 0.2 + 0.1 * cos(π * x), 0.1,
+                0.0, 0.0, 0.0, 0.0, 0.0,
+            )
+        end
+    )
+    correct_electron_fluid!(m6_amr_solver; correct_efield = true)
+    m6_amr_t0 = compute_totals(m6_amr_solver)
+    run!(m6_amr_solver; max_steps = 4)
+    m6_amr_t1 = compute_totals(m6_amr_solver)
+    m6_amr_db = compute_ground_mag(m6_amr_solver, (0.0, 0.0, 0.5); r_min = 0.1)
+    m6_amr_pts = trace_field_line(m6_amr_solver, (-0.7, -0.2, 0.5); ds = 0.1, max_steps = 12)
+
+    m10_amr_grid = FluidGrid(amr_cfg; refine_shapes = amr_shapes)
+    m10_amr_solver = FluidSolver(m10_amr_grid, m10_phys; solver_cfg = amr_scfg)
+    init_state!(
+        m10_amr_solver, (x, y, z) -> begin
+            rho1 = 1.0 + 0.1 * sin(π * x) * cos(π * y)
+            p1 = 0.3 + 0.05 * cos(π * x)
+            p2 = 0.2 + 0.04 * sin(π * y)
+            SVector{28, Float64}(
+                rho1, 0.1 * cos(π * y), 0.1 * sin(π * x), 0.0, 1.1 * p1, 0.03 * p1, 0.0, 0.9 * p1, 0.0, p1,
+                rho1 / 25.0, 0.1 * cos(π * y), 0.1 * sin(π * x), 0.0, 0.9 * p2, -0.02 * p2, 0.0, 1.1 * p2, 0.0, p2,
+                0.5 + 0.1 * sin(π * y), 0.2 + 0.1 * cos(π * x), 0.15,
+                0.0, 0.0, 0.0, 0.0, 0.0,
+            )
+        end
+    )
+    correct_electron_fluid!(m10_amr_solver; correct_efield = true)
+    m10_amr_t0 = compute_totals(m10_amr_solver)
+    run!(m10_amr_solver; max_steps = 4)
+    m10_amr_t1 = compute_totals(m10_amr_solver)
+    m10_amr_db = compute_ground_mag(m10_amr_solver, (0.0, 0.0, 0.5); r_min = 0.1)
+    m10_amr_pts = trace_field_line(m10_amr_solver, (-0.7, -0.2, 0.5); ds = 0.1, max_steps = 12)
+
+    if rank == 0
+        @testset "MPI ($nprocs ranks) 2-Level AMR Subcycling (6- & 10-Moment)" begin
+            @test n_levels(m6_amr_grid) == 2
+            @test isapprox(m6_amr_t1.mass, m6_amr_t0.mass; rtol = 1.0e-11)
+            @test isfinite(m6_amr_t1.total_energy) && m6_amr_t1.total_energy > 0.0
+            @test all(isfinite, m6_amr_db) && hypot(m6_amr_db[1], m6_amr_db[2]) > 0.05
+            @test length(m6_amr_pts) == 13 && m6_amr_pts[end][1] > 0.2
+
+            @test n_levels(m10_amr_grid) == 2
+            @test isapprox(m10_amr_t1.mass, m10_amr_t0.mass; rtol = 1.0e-11)
+            @test isfinite(m10_amr_t1.total_energy) && m10_amr_t1.total_energy > 0.0
+            @test all(isfinite, m10_amr_db) && hypot(m10_amr_db[1], m10_amr_db[2]) > 0.05
+            @test length(m10_amr_pts) == 13 && m10_amr_pts[end][1] > 0.2
+            println("MPI ($nprocs ranks) 2-Level AMR Subcycling PASSED: m6_E=$(m6_amr_t1.total_energy), m10_E=$(m10_amr_t1.total_energy)")
         end
     end
     AMReX.parallel_barrier()

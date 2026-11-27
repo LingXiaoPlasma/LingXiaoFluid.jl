@@ -7,17 +7,42 @@ Sample the fluid state at physical coordinate `xyz` using trilinear interpolatio
 finest AMR level covering `xyz` (parallel-reduced across MPI ranks).
 """
 function sample_point(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}) where {Eq}
+    fill_ghost_cells!(solver, solver.time)
+    return _sample_point_interior(solver, xyz)
+end
+
+function _sample_point_interior(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}) where {Eq}
     nv = nvar(Eq)
     out = zeros(Float64, nv)
     found = 0.0
+    active = solver.grid.active_dirs
 
     # Search finest-to-coarsest so fine AMR level takes precedence
     for lev in (n_levels(solver.grid) - 1):-1:0
         plo = AMReX.prob_lo(solver.grid, lev)
+        phi = AMReX.prob_hi(solver.grid, lev)
         dx = AMReX.cell_size(solver.grid, lev)
-        fi = (xyz[1] - plo[1]) / dx[1] - 0.5
-        fj = solver.grid.is_fake_1d ? 0.0 : ((xyz[2] - plo[2]) / dx[2] - 0.5)
-        fk = solver.grid.is_fake_2d ? 0.0 : ((xyz[3] - plo[3]) / dx[3] - 0.5)
+
+        rx_rel = active[1] ? (xyz[1] - plo[1]) / dx[1] : 0.0
+        ry_rel = active[2] ? (xyz[2] - plo[2]) / dx[2] : 0.0
+        rz_rel = active[3] ? (xyz[3] - plo[3]) / dx[3] : 0.0
+
+        ic = active[1] ? floor(Int, rx_rel) : 0
+        jc = active[2] ? floor(Int, ry_rel) : 0
+        kc = active[3] ? floor(Int, rz_rel) : 0
+        if active[1] && xyz[1] == phi[1]
+            ic = min(ic, round(Int, (phi[1] - plo[1]) / dx[1]) - 1)
+        end
+        if active[2] && xyz[2] == phi[2]
+            jc = min(jc, round(Int, (phi[2] - plo[2]) / dx[2]) - 1)
+        end
+        if active[3] && xyz[3] == phi[3]
+            kc = min(kc, round(Int, (phi[3] - plo[3]) / dx[3]) - 1)
+        end
+
+        fi = active[1] ? (rx_rel - 0.5) : 0.0
+        fj = active[2] ? (ry_rel - 0.5) : 0.0
+        fk = active[3] ? (rz_rel - 0.5) : 0.0
         i0 = floor(Int, fi); j0 = floor(Int, fj); k0 = floor(Int, fk)
         wx = fi - i0; wy = fj - j0; wz = fk - k0
 
@@ -27,11 +52,11 @@ function sample_point(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}) where {E
             while AMReX.is_valid(mfi)
                 vbx = AMReX.valid_box(mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
-                if i0 in rx && j0 in ry && k0 in rz
+                if ic in rx && jc in ry && kc in rz
                     arr = AMReX.array4(u_mf, mfi)
-                    i1 = solver.grid.active_dirs[1] ? (i0 + 1) : i0
-                    j1 = solver.grid.active_dirs[2] ? (j0 + 1) : j0
-                    k1 = solver.grid.active_dirs[3] ? (k0 + 1) : k0
+                    i1 = active[1] ? (i0 + 1) : i0
+                    j1 = active[2] ? (j0 + 1) : j0
+                    k1 = active[3] ? (k0 + 1) : k0
                     @inbounds for n in 1:nv
                         c00 = (1 - wx) * arr[i0, j0, k0, n] + wx * arr[i1, j0, k0, n]
                         c10 = (1 - wx) * arr[i0, j1, k0, n] + wx * arr[i1, j1, k0, n]
@@ -61,7 +86,7 @@ function sample_point(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}) where {E
 end
 
 """
-    compute_ground_mag(solver::FluidSolver{Eq}, station_xyz::NTuple{3, Float64}; r_min=1.0) -> SVector{3, Float64}
+    compute_ground_mag(solver::FluidSolver{Eq}, station_xyz::NTuple{3, Float64}; r_min=0.0) -> SVector{3, Float64}
 
 Compute magnetic perturbation `ΔB` at a ground magnetometer station `station_xyz` via
 Biot-Savart integration over all true leaf cells with `r >= r_min`:
@@ -71,6 +96,7 @@ function compute_ground_mag(
         solver::FluidSolver{Eq}, station_xyz::NTuple{3, Float64};
         r_min::Float64 = 0.0,
     )::SVector{3, Float64} where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq, AbstractMomentMaxwellEq}}
+    fill_ghost_cells!(solver, solver.time)
     dbx = 0.0; dby = 0.0; dbz = 0.0
     inv4pi = 1.0 / (4π)
     active = solver.grid.active_dirs
@@ -142,14 +168,16 @@ function trace_field_line(
         solver::FluidSolver{Eq}, start_xyz::NTuple{3, Float64};
         ds::Float64 = 0.1, max_steps::Int = 200, dir::Int = 1,
     )::Vector{NTuple{3, Float64}} where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq, AbstractMomentMaxwellEq}}
+    fill_ghost_cells!(solver, solver.time)
     plo = AMReX.prob_lo(solver.grid, 0)
     phi = AMReX.prob_hi(solver.grid, 0)
+    active = solver.grid.active_dirs
     pts = NTuple{3, Float64}[start_xyz]
     pos = start_xyz
     sgn = Float64(dir >= 0 ? 1 : -1)
 
     function b_unit(p::NTuple{3, Float64})
-        u = sample_point(solver, p)
+        u = _sample_point_interior(solver, p)
         b0 = eval_b0(solver.phys, p[1], p[2], p[3])
         bx = u[iBx(Eq)] + b0[1]
         by = u[iBy(Eq)] + b0[2]
@@ -170,9 +198,9 @@ function trace_field_line(
             pos[2] + (ds / 6.0) * (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2]),
             pos[3] + (ds / 6.0) * (k1[3] + 2 * k2[3] + 2 * k3[3] + k4[3]),
         )
-        in_dom = (plo[1] <= nxt[1] <= phi[1]) &&
-            (solver.grid.is_fake_1d || (plo[2] <= nxt[2] <= phi[2])) &&
-            (solver.grid.is_fake_2d || (plo[3] <= nxt[3] <= phi[3]))
+        in_dom = (!active[1] || (plo[1] <= nxt[1] <= phi[1])) &&
+            (!active[2] || (plo[2] <= nxt[2] <= phi[2])) &&
+            (!active[3] || (plo[3] <= nxt[3] <= phi[3]))
         in_dom || break
         push!(pts, nxt)
         pos = nxt

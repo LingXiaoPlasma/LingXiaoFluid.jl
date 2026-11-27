@@ -529,6 +529,15 @@
         @test isapprox(pts_bwd[end][1], -0.6; atol = 1.0e-12)
         @test isapprox(pts_bwd[end][2], -0.8; atol = 1.0e-12)
 
+        # First half-cell near lower domain boundary [prob_lo, prob_lo + 0.5*dx)
+        u_edge = sample_point(solver, (-3.9, -3.9, 0.5))
+        @test isapprox(u_edge[iBx(Eq)], 0.6; atol = 1.0e-12)
+        @test isapprox(u_edge[iBy(Eq)], 0.8; atol = 1.0e-12)
+        pts_edge = trace_field_line(solver, (-3.9, -3.9, 0.5); ds = 0.2, max_steps = 5, dir = 1)
+        @test length(pts_edge) == 6
+        @test isapprox(pts_edge[end][1], -3.3; atol = 1.0e-12)
+        @test isapprox(pts_edge[end][2], -3.1; atol = 1.0e-12)
+
         # 2. Non-uniform B with Jz = dBy/dx != 0: Biot-Savart yields finite non-zero (dBx, dBy, 0)
         init_state!(
             solver, (x, y, z) -> SVector{28, Float64}(
@@ -544,6 +553,38 @@
         @test hypot(db[1], db[2]) > 1.0e-4
         @test abs(db[3]) < 1.0e-14
         pts = trace_field_line(solver, (0.0, 0.0, 0.5); ds = 0.2, max_steps = 10)
-        @test length(pts) >= 2
+        @test length(pts) == 11
+
+        # 3. Post-run! decomposition invariance (stale-ghost-cell regression test)
+        ic_nonunif = (x, y, z) -> SVector{28, Float64}(
+            1.0, 0.0, 0.0, 0.0, 0.4, 0.02, 0.0, 0.35, 0.0, 0.45,
+            0.04, 0.0, 0.0, 0.0, 0.3, -0.01, 0.0, 0.35, 0.0, 0.25,
+            0.5, 0.2 * sin(π * x / 4.0), 0.1 * cos(π * y / 4.0),
+            0.0, 0.0, 0.0,
+            0.0, 0.0,
+        )
+        g16 = FluidGrid(
+            GridConfig(
+                n_cells = (16, 16, 1),
+                prob_lo = (-4.0, -4.0, 0.0), prob_hi = (4.0, 4.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 16,
+            )
+        )
+        scfg = SolverConfig(n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_MINMOD, n_stage = 2, is_half_step = true, cfl = 0.3)
+        s8 = FluidSolver(grid, phys; solver_cfg = scfg)
+        s16 = FluidSolver(g16, phys; solver_cfg = scfg)
+        init_state!(s8, ic_nonunif)
+        init_state!(s16, ic_nonunif)
+        run!(s8; max_steps = 4)
+        run!(s16; max_steps = 4)
+        @test isapprox(
+            compute_ground_mag(s8, (0.5, 0.5, 0.5); r_min = 0.5),
+            compute_ground_mag(s16, (0.5, 0.5, 0.5); r_min = 0.5);
+            atol = 1.0e-12,
+        )
+        p8 = trace_field_line(s8, (-0.1, 0.2, 0.5); ds = 0.2, max_steps = 6)
+        p16 = trace_field_line(s16, (-0.1, 0.2, 0.5); ds = 0.2, max_steps = 6)
+        @test length(p8) == length(p16) == 7
+        @test maximum(abs, SVector{3, Float64}(p8[end]) - SVector{3, Float64}(p16[end])) < 1.0e-12
     end
 end

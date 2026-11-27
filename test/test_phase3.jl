@@ -104,6 +104,45 @@
         s_mid = sw(0.0, 0.0, 0.0, 5.0)
         @test isapprox(s_mid[1], 1.5; atol = 1.0e-14)
         @test isapprox(s_mid[7], 0.0; atol = 1.0e-14)
+
+        # MultiIonEq (with split B0) and FiveMomentEq diagnostics + ScalarEq rejection
+        g_multi = FluidGrid(
+            GridConfig(
+                n_cells = (16, 16, 1),
+                prob_lo = (-4.0, -4.0, 0.0), prob_hi = (4.0, 4.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 8,
+            )
+        )
+        s_mi = FluidSolver(g_multi, MultiIonPhysics(MultiIon2Eq; use_b0 = true, dipole_moment = (0.0, 0.0, -1.0)))
+        init_state!(
+            s_mi, (x, y, z) -> SVector{13, Float64}(
+                1.0, 0.0, 0.0, 0.0, 0.4,
+                0.5, 0.0, 0.0, 0.0, 0.2,
+                0.0, 0.2 * sin(π * x / 4.0), 0.0,
+            )
+        )
+        db_mi = compute_ground_mag(s_mi, (0.5, 0.5, 0.5); r_min = 0.5)
+        @test all(isfinite, db_mi) && hypot(db_mi[1], db_mi[2]) > 1.0e-4
+        pts_mi = trace_field_line(s_mi, (2.0, 0.0, 0.5); ds = 0.1, max_steps = 5)
+        @test length(pts_mi) == 6
+
+        s_5m = FluidSolver(g_multi, FiveMomentPhysics(FiveMomentEq{2}; q_over_m = (1.0, -25.0), c_light = 5.0))
+        init_state!(
+            s_5m, (x, y, z) -> SVector{18, Float64}(
+                1.0, 0.0, 0.0, 0.0, 0.4,
+                0.04, 0.0, 0.0, 0.0, 0.3,
+                0.5, 0.2 * sin(π * x / 4.0), 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0,
+            )
+        )
+        db_5m = compute_ground_mag(s_5m, (0.5, 0.5, 0.5); r_min = 0.5)
+        @test all(isfinite, db_5m) && hypot(db_5m[1], db_5m[2]) > 1.0e-4
+        pts_5m = trace_field_line(s_5m, (-3.9, 0.0, 0.5); ds = 0.2, max_steps = 5)
+        @test length(pts_5m) == 6
+
+        s_sc = FluidSolver(FluidGrid(GridConfig(n_cells = (8, 8, 1), is_periodic = (true, true, true))), ScalarPhysics())
+        @test_throws MethodError compute_ground_mag(s_sc, (0.5, 0.5, 0.5))
+        @test_throws MethodError trace_field_line(s_sc, (0.5, 0.5, 0.5))
     end
 
     @testset "PARAM.in Reader (C++ FLX mag_bench.in Parity)" begin

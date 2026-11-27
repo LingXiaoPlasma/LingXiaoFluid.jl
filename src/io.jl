@@ -39,6 +39,7 @@ function compute_totals(solver::FluidSolver{ScalarEq})
 end
 
 function compute_totals(solver::FluidSolver{Eq}) where {Eq <: AbstractSingleFluidMhd}
+    fill_ghost_cells!(solver, solver.time)
     phys = solver.phys
     active = solver.grid.active_dirs
     mass = 0.0
@@ -107,6 +108,7 @@ function compute_totals(solver::FluidSolver{Eq}) where {Eq <: AbstractSingleFlui
 end
 
 function compute_totals(solver::FluidSolver{Eq}) where {Eq <: AbstractMomentMaxwellEq}
+    fill_ghost_cells!(solver, solver.time)
     phys = solver.phys
     active = solver.grid.active_dirs
     nf = nfluid(Eq)
