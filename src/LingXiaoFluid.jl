@@ -16,9 +16,11 @@ using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, ScratchMultiFabPool, cach
     write_amrex_plotfile
 import LingXiaoAMReX: rebuild_status_masks!, update_cell_status!, mark_refined_cells!
 using LingXiaoBase: AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
-    AbstractPlasmaUnits, AbstractTimedObject, Bit, LingXiaoBase, contains_point, step!
+    AbstractPlasmaUnits, AbstractTimedObject, AbstractUnitSystem, Bit, BoxShape, LingXiaoBase,
+    MhdUnits, NormalizedUnits, PlanetaryMhdUnits, QUANTITY_KINDS, ShellShape, SphereShape,
+    contains_point, step!, to_code, to_physical
 using LingXiaoIO: LingXiaoIO
-using LingXiaoPhysics: BoxShape, C_SI, E_SI, KB_SI, ME_SI, MP_SI, MU0_SI, ShellShape, SphereShape
+using PlasmaPopulations: C_SI, E_SI, KB_SI, ME_SI, MP_SI, MU0_SI
 using PrecompileTools: @setup_workload, @compile_workload
 using Printf: @printf
 using StaticArrays: MMatrix, MVector, SMatrix, SVector
