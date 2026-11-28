@@ -17,8 +17,8 @@ using LinearOperators: LinearOperator
 using LingXiaoBase: AbstractAMReXGrid, AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
     AbstractPlasmaUnits, AbstractTimedObject, AbstractUnitSystem, Bit, BoxShape, LingXiaoBase,
     MhdUnits, NormalizedUnits, PlanetaryMhdUnits, QUANTITY_KINDS, ShellShape, SphereShape,
-    cell_volume, contains_point, in_expanded_buffer, inv_cell_volume, register_refine_shape!,
-    step!, to_code, to_physical
+    cell_volume, contains_point, in_expanded_buffer, inv_cell_volume, mark_region_bits!,
+    register_refine_shape!, step!, to_code, to_physical
 import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, rebuild_status_masks!,
     update_cell_status!
 using LingXiaoIO: LingXiaoIO
@@ -88,7 +88,7 @@ export make_flux_scheme, hll_combine
 
 export AbstractPhysics, StageInfo, ScalarPhysics, MhdPhysics, MultiIonPhysics
 export FiveMomentPhysics, SixMomentPhysics, TenMomentPhysics
-export nface_comp, icmax, eval_b0, cons_to_prim, prim_to_cons_state
+export nface_comp, icmax, has_b0, eval_b0, cons_to_prim, prim_to_cons_state
 export fast_speed, physical_flux, face_flux, update_cell, after_step_cell
 export correct_electron_fluid!, is_spd_pressure, rotate_pressure_tensor
 

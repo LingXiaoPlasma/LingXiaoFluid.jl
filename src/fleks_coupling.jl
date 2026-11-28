@@ -4,47 +4,44 @@
 # a coupled MHD-PIC simulation can share one `AMReX.JlAmrCoreAllocated` mesh hierarchy with zero C++ glue!
 
 """
-    mark_pic_region!(grid::FluidGrid, shapes::AbstractVector{<:AbstractGeoShape}; buffer_width::Float64=0.0)
+    mark_pic_region!(grid::FluidGrid, shapes; buffer_width::Real=0.0)
 
 Mark cells inside `shapes` with `Bit.iPicActive_` (and surrounding buffer cells within
 `buffer_width` with `Bit.iPicBuffer_`) across all AMR levels of `grid.cell_status`.
 """
 function mark_pic_region!(
-        grid::FluidGrid, shapes::AbstractVector{<:AbstractGeoShape};
-        buffer_width::Float64 = 0.0,
+        grid::FluidGrid,
+        shapes::Union{Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}};
+        buffer_width::Real = 0.0,
     )
-    for lev in 0:(n_levels(grid) - 1)
-        cs = grid.cell_status[lev + 1]
-        plo = AMReX.prob_lo(grid, lev)
-        dx = AMReX.cell_size(grid, lev)
-        AMReX.each_fab(cs) do _, vbx, arr
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                s = Bit.remove_pic_buffer(Bit.remove_pic_active(arr[i, j, k, 1]))
-                xc, yc, zc = cell_center(plo, dx, i, j, k)
-                in_pic = false
-                for sh in shapes
-                    if contains_point(sh, xc, yc, zc)
-                        in_pic = true
-                        break
-                    end
-                end
-                if in_pic
-                    s = Bit.set_pic_active(s)
-                elseif buffer_width > 0.0
-                    for sh in shapes
-                        if in_expanded_buffer(sh, xc, yc, zc, buffer_width)
-                            s = Bit.set_pic_buffer(s)
-                            break
-                        end
-                    end
-                end
-                arr[i, j, k, 1] = s
-            end
-        end
-        AMReX.fill_boundary!(cs, AMReX.geometry(grid, lev))
-    end
+    mark_region_bits!(
+        grid.cell_status, grid, shapes;
+        buffer_width = buffer_width, ndim = grid.ndim,
+    )
     return grid
+end
+
+function _extract_pic_coupling_fab!(
+        u_arr, b_arr, m_arr, rx, ry, rz,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        phys::Phys, ::Type{Eq},
+    ) where {Eq <: AbstractSingleFluidMhd, Phys}
+    has_b = has_b0(phys)
+    @inbounds for k in rz, j in ry, i in rx
+        b0 = has_b ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
+        b_arr[i, j, k, 1] = u_arr[i, j, k, iBx(Eq)] + b0[1]
+        b_arr[i, j, k, 2] = u_arr[i, j, k, iBy(Eq)] + b0[2]
+        b_arr[i, j, k, 3] = u_arr[i, j, k, iBz(Eq)] + b0[3]
+
+        rho = max(1.0e-30, u_arr[i, j, k, iRho(Eq)])
+        inv_rho = 1.0 / rho
+        m_arr[i, j, k, 1] = rho
+        m_arr[i, j, k, 2] = u_arr[i, j, k, iRhoUx(Eq)] * inv_rho
+        m_arr[i, j, k, 3] = u_arr[i, j, k, iRhoUy(Eq)] * inv_rho
+        m_arr[i, j, k, 4] = u_arr[i, j, k, iRhoUz(Eq)] * inv_rho
+        m_arr[i, j, k, 5] = u_arr[i, j, k, iP(Eq)]
+    end
+    return nothing
 end
 
 """
@@ -62,81 +59,64 @@ function extract_pic_coupling_state!(
     src = solver.state_new[lev + 1]
     plo = AMReX.prob_lo(solver.grid, lev)
     dx = AMReX.cell_size(solver.grid, lev)
-    has_b = has_b0(solver.phys)
+    phys = solver.phys
 
-    mfi = AMReX.JlMFIter(src, false)
-    try
-        while AMReX.is_valid(mfi)
-            vbx = AMReX.valid_box(mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            u_arr = AMReX.array4(src, mfi)
-            b_arr = AMReX.array4(dst_B, mfi)
-            m_arr = AMReX.array4(dst_moments, mfi)
-            @inbounds for k in rz, j in ry, i in rx
-                b0 = has_b ? eval_b0(solver.phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
-                b_arr[i, j, k, 1] = u_arr[i, j, k, iBx(Eq)] + b0[1]
-                b_arr[i, j, k, 2] = u_arr[i, j, k, iBy(Eq)] + b0[2]
-                b_arr[i, j, k, 3] = u_arr[i, j, k, iBz(Eq)] + b0[3]
+    AMReX.each_fab(src) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        b_arr = AMReX.array4(dst_B, mfi)
+        m_arr = AMReX.array4(dst_moments, mfi)
+        _extract_pic_coupling_fab!(u_arr, b_arr, m_arr, rx, ry, rz, plo, dx, phys, Eq)
+    end
+    return nothing
+end
 
-                rho = max(1.0e-30, u_arr[i, j, k, iRho(Eq)])
-                m_arr[i, j, k, 1] = rho
-                m_arr[i, j, k, 2] = u_arr[i, j, k, iRhoUx(Eq)] / rho
-                m_arr[i, j, k, 3] = u_arr[i, j, k, iRhoUy(Eq)] / rho
-                m_arr[i, j, k, 4] = u_arr[i, j, k, iRhoUz(Eq)] / rho
-                m_arr[i, j, k, 5] = u_arr[i, j, k, iP(Eq)]
-            end
-            AMReX.next!(mfi)
-        end
-    finally
-        AMReX.close!(mfi)
+function _inject_pic_feedback_fab!(
+        u_arr, cs_arr, b_arr, m_arr, rx, ry, rz,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        phys::Phys, ::Type{Eq}, alpha::Float64,
+    ) where {Eq <: AbstractSingleFluidMhd, Phys}
+    has_b = has_b0(phys)
+    om = 1.0 - alpha
+    @inbounds for k in rz, j in ry, i in rx
+        Bit.is_pic_active(cs_arr[i, j, k, 1]) || continue
+        b0 = has_b ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
+        rho = m_arr[i, j, k, 1]
+        u_arr[i, j, k, iRho(Eq)] = om * u_arr[i, j, k, iRho(Eq)] + alpha * rho
+        u_arr[i, j, k, iRhoUx(Eq)] = om * u_arr[i, j, k, iRhoUx(Eq)] + alpha * rho * m_arr[i, j, k, 2]
+        u_arr[i, j, k, iRhoUy(Eq)] = om * u_arr[i, j, k, iRhoUy(Eq)] + alpha * rho * m_arr[i, j, k, 3]
+        u_arr[i, j, k, iRhoUz(Eq)] = om * u_arr[i, j, k, iRhoUz(Eq)] + alpha * rho * m_arr[i, j, k, 4]
+        u_arr[i, j, k, iBx(Eq)] = om * u_arr[i, j, k, iBx(Eq)] + alpha * (b_arr[i, j, k, 1] - b0[1])
+        u_arr[i, j, k, iBy(Eq)] = om * u_arr[i, j, k, iBy(Eq)] + alpha * (b_arr[i, j, k, 2] - b0[2])
+        u_arr[i, j, k, iBz(Eq)] = om * u_arr[i, j, k, iBz(Eq)] + alpha * (b_arr[i, j, k, 3] - b0[3])
+        u_arr[i, j, k, iP(Eq)] = om * u_arr[i, j, k, iP(Eq)] + alpha * m_arr[i, j, k, 5]
     end
     return nothing
 end
 
 """
     inject_pic_feedback!(solver::FluidSolver{Eq}, src_B::AMReX.JlMultiFab,
-                         src_moments::AMReX.JlMultiFab, lev::Int; alpha::Float64=1.0)
+                         src_moments::AMReX.JlMultiFab, lev::Int; alpha::Real=1.0)
 
 Overwrite (or relax with weight `alpha`) the MHD state inside `Bit.is_pic_active` cells on
 level `lev` with kinetic PIC magnetic field and fluid moments (`Rho, ux, uy, uz, P`).
 """
 function inject_pic_feedback!(
         solver::FluidSolver{Eq}, src_B::AMReX.JlMultiFab,
-        src_moments::AMReX.JlMultiFab, lev::Int; alpha::Float64 = 1.0,
+        src_moments::AMReX.JlMultiFab, lev::Int; alpha::Real = 1.0,
     ) where {Eq <: AbstractSingleFluidMhd}
     dst = solver.state_new[lev + 1]
     cs = solver.grid.cell_status[lev + 1]
     plo = AMReX.prob_lo(solver.grid, lev)
     dx = AMReX.cell_size(solver.grid, lev)
-    has_b = has_b0(solver.phys)
-    om = 1.0 - alpha
+    phys = solver.phys
+    alpha_f = Float64(alpha)
 
-    mfi = AMReX.JlMFIter(dst, false)
-    try
-        while AMReX.is_valid(mfi)
-            vbx = AMReX.valid_box(mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            u_arr = AMReX.array4(dst, mfi)
-            cs_arr = AMReX.iarray4(cs, mfi)
-            b_arr = AMReX.array4(src_B, mfi)
-            m_arr = AMReX.array4(src_moments, mfi)
-            @inbounds for k in rz, j in ry, i in rx
-                Bit.is_pic_active(cs_arr[i, j, k, 1]) || continue
-                b0 = has_b ? eval_b0(solver.phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
-                rho = m_arr[i, j, k, 1]
-                u_arr[i, j, k, iRho(Eq)] = om * u_arr[i, j, k, iRho(Eq)] + alpha * rho
-                u_arr[i, j, k, iRhoUx(Eq)] = om * u_arr[i, j, k, iRhoUx(Eq)] + alpha * rho * m_arr[i, j, k, 2]
-                u_arr[i, j, k, iRhoUy(Eq)] = om * u_arr[i, j, k, iRhoUy(Eq)] + alpha * rho * m_arr[i, j, k, 3]
-                u_arr[i, j, k, iRhoUz(Eq)] = om * u_arr[i, j, k, iRhoUz(Eq)] + alpha * rho * m_arr[i, j, k, 4]
-                u_arr[i, j, k, iBx(Eq)] = om * u_arr[i, j, k, iBx(Eq)] + alpha * (b_arr[i, j, k, 1] - b0[1])
-                u_arr[i, j, k, iBy(Eq)] = om * u_arr[i, j, k, iBy(Eq)] + alpha * (b_arr[i, j, k, 2] - b0[2])
-                u_arr[i, j, k, iBz(Eq)] = om * u_arr[i, j, k, iBz(Eq)] + alpha * (b_arr[i, j, k, 3] - b0[3])
-                u_arr[i, j, k, iP(Eq)] = om * u_arr[i, j, k, iP(Eq)] + alpha * m_arr[i, j, k, 5]
-            end
-            AMReX.next!(mfi)
-        end
-    finally
-        AMReX.close!(mfi)
+    AMReX.each_fab(dst) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        cs_arr = AMReX.iarray4(cs, mfi)
+        b_arr = AMReX.array4(src_B, mfi)
+        m_arr = AMReX.array4(src_moments, mfi)
+        _inject_pic_feedback_fab!(u_arr, cs_arr, b_arr, m_arr, rx, ry, rz, plo, dx, phys, Eq, alpha_f)
     end
     return nothing
 end

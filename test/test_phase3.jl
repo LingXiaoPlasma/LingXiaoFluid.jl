@@ -183,5 +183,12 @@
         inject_pic_feedback!(solver, pic_B, pic_M, 0; alpha = 1.0)
         center_val = sample_point(solver, (0.0, 0.0, 0.0))
         @test isapprox(center_val[iRho(MhdEq)], 2.0; atol = 1.0e-12)
+
+        # Zero-allocation guarantees for coupling utilities
+        tup_pic = (BoxShape((-1.0, -1.0, -1.0), (1.0, 1.0, 2.0)),)
+        mark_pic_region!(grid_shared, tup_pic; buffer_width = 0.5)
+        @test (@allocated mark_pic_region!(grid_shared, tup_pic; buffer_width = 0.5)) == 0
+        @test (@allocated extract_pic_coupling_state!(pic_B, pic_M, solver, 0)) == 0
+        @test (@allocated inject_pic_feedback!(solver, pic_B, pic_M, 0; alpha = 1.0)) == 0
     end
 end
