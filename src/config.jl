@@ -117,6 +117,7 @@ Base.@kwdef struct SolverConfig
     is_time_accurate::Bool = true
     use_subcycling::Bool = false
     use_fofc::Bool = false
+    use_threading::Bool = true
     # Semi-implicit & Implicit options (Phase 3)
     use_semi_implicit::Bool = false
     semi_impl_coeff::Float64 = 1.0

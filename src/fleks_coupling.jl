@@ -61,7 +61,7 @@ function extract_pic_coupling_state!(
     dx = AMReX.cell_size(solver.grid, lev)
     phys = solver.phys
 
-    AMReX.each_fab(src) do mfi, vbx, u_arr
+    _each_fab(src, solver.solver_cfg.use_threading, solver._tile_buf; allow_tiling = true) do mfi, vbx, u_arr
         rx, ry, rz = AMReX.bounds(vbx)
         b_arr = AMReX.array4(dst_B, mfi)
         m_arr = AMReX.array4(dst_moments, mfi)
@@ -111,7 +111,7 @@ function inject_pic_feedback!(
     phys = solver.phys
     alpha_f = Float64(alpha)
 
-    AMReX.each_fab(dst) do mfi, vbx, u_arr
+    _each_fab(dst, solver.solver_cfg.use_threading, solver._tile_buf; allow_tiling = true) do mfi, vbx, u_arr
         rx, ry, rz = AMReX.bounds(vbx)
         cs_arr = AMReX.iarray4(cs, mfi)
         b_arr = AMReX.array4(src_B, mfi)

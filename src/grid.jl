@@ -149,3 +149,53 @@ function mark_refined_cells!(g::FluidGrid)
     LingXiaoBase.mark_refined_cells!(g.cell_status, g; mark_neighbours = false)
     return nothing
 end
+
+const _TileEntry = Tuple{AMReX.TileHandle, AMReX.Array4View{Float64}}
+
+function _collect_tiles!(tile_buf::Vector{_TileEntry}, mf::AMReX.JlMultiFab, tiling::Bool)
+    empty!(tile_buf)
+    AMReX.each_fab(mf; tiling = tiling) do mfi, vbx, arr
+        push!(tile_buf, (AMReX.TileHandle(AMReX.index(mfi), AMReX.local_tile_index(mfi), vbx), arr))
+    end
+    return tile_buf
+end
+
+@noinline function _run_tiles_threaded(f::F, tbuf::Vector{_TileEntry}, ntiles::Int) where {F}
+    Threads.@threads :static for idx in 1:ntiles
+        entry = @inbounds tbuf[idx]
+        f(entry[1], entry[1].vbx, entry[2])
+    end
+    return nothing
+end
+
+@noinline function _each_fab_threaded(
+        f::F, mf::AMReX.JlMultiFab,
+        tile_buf::Union{Nothing, Vector{_TileEntry}}, allow_tiling::Bool,
+    ) where {F}
+    nloc = Int(AMReX.local_size(mf))
+    nloc == 0 && return nothing
+    if !allow_tiling && nloc <= 1
+        return AMReX.each_fab(f, mf; tiling = false)
+    end
+    do_tile = allow_tiling && (nloc < Threads.nthreads())
+    tbuf = tile_buf === nothing ? _TileEntry[] : tile_buf
+    _collect_tiles!(tbuf, mf, do_tile)
+    ntiles = length(tbuf)
+    ntiles == 0 && return nothing
+    if ntiles == 1
+        entry1 = @inbounds tbuf[1]
+        return f(entry1[1], entry1[1].vbx, entry1[2])
+    end
+    return _run_tiles_threaded(f, tbuf, ntiles)
+end
+
+@inline function _each_fab(
+        f::F, mf::AMReX.JlMultiFab, use_threading::Bool,
+        tile_buf::Union{Nothing, Vector{_TileEntry}} = nothing;
+        allow_tiling::Bool = true,
+    ) where {F}
+    if !use_threading || Threads.nthreads() <= 1
+        return AMReX.each_fab(f, mf; tiling = false)
+    end
+    return _each_fab_threaded(f, mf, tile_buf, allow_tiling)
+end

@@ -12,6 +12,8 @@ function apply_outer_bc!(
         phys::AbstractPhysics{Eq};
         time::Float64 = 0.0,
         vary_fn = nothing,
+        use_threading::Bool = false,
+        tile_buf::Union{Nothing, Vector{_TileEntry}} = nothing,
     ) where {Eq}
     is_per = grid.config.is_periodic
     (is_per[1] && is_per[2] && is_per[3]) && return nothing
@@ -23,8 +25,9 @@ function apply_outer_bc!(
     nv = Val(nvar(Eq))
 
     fixed_u = _fixed_boundary_cons(phys)
+    thread_ok = use_threading && (vary_fn === nothing || vary_fn isa SolarWindTable)
 
-    AMReX.each_fab(mf) do _, _, arr
+    _each_fab(mf, thread_ok, tile_buf; allow_tiling = false) do _, _, arr
         ax, ay, az = axes(arr, 1), axes(arr, 2), axes(arr, 3)
         # X boundaries
         if !is_per[1]
@@ -125,12 +128,16 @@ end
 
 Enforce the fixed inner-body state inside all cells marked `Bit.is_body`.
 """
-function apply_body_bc!(mf::AMReX.JlMultiFab, grid::FluidGrid, lev::Int, phys::AbstractPhysics{Eq}) where {Eq}
+function apply_body_bc!(
+        mf::AMReX.JlMultiFab, grid::FluidGrid, lev::Int, phys::AbstractPhysics{Eq};
+        use_threading::Bool = false,
+        tile_buf::Union{Nothing, Vector{_TileEntry}} = nothing,
+    ) where {Eq}
     grid.config.use_body || return nothing
     cs = grid.cell_status[lev + 1]
     body_u = _body_cons_state(phys)
     nv = nvar(Eq)
-    AMReX.each_fab(mf) do mfi, _, arr
+    _each_fab(mf, use_threading, tile_buf; allow_tiling = false) do mfi, _, arr
         sarr = AMReX.iarray4(cs, mfi)
         ax, ay, az = axes(arr, 1), axes(arr, 2), axes(arr, 3)
         @inbounds for k in az, j in ay, i in ax

@@ -135,36 +135,81 @@ Compute magnetic perturbation `ΔB` at a ground magnetometer station `station_xy
 Biot-Savart integration over all true leaf cells with `r >= r_min`:
 `ΔB = (1 / 4π) ∑ (J × Δr / |Δr|^3) dV` where `J = ∇ × B₁`.
 """
+function _ground_mag_level_serial(
+        u_mf, cs_mf, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        inv_dx::NTuple{3, Float64}, active::NTuple{3, Bool},
+        station_xyz::NTuple{3, Float64}, rmin2::Float64, inv4pi_dV::Float64, ::Type{Eq},
+    )::NTuple{3, Float64} where {Eq}
+    sbx = 0.0; sby = 0.0; sbz = 0.0
+    AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        cs_arr = AMReX.iarray4(cs_mf, mfi)
+        fx, fy, fz = _ground_mag_fab(
+            u_arr, cs_arr, rx, ry, rz, plo, dx, inv_dx, active, station_xyz, rmin2, inv4pi_dV, Eq,
+        )
+        sbx += fx; sby += fy; sbz += fz
+    end
+    return (sbx, sby, sbz)
+end
+
+@noinline function _ground_mag_level_threaded(
+        tile_buf::Vector{_TileEntry}, u_mf, cs_mf,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        active::NTuple{3, Bool}, station_xyz::NTuple{3, Float64}, rmin2::Float64, inv4pi_dV::Float64, ::Type{Eq},
+    )::NTuple{3, Float64} where {Eq}
+    # Collect whole FABs (tiling=false) to keep cell summation order bit-identical to serial.
+    tbuf = _collect_tiles!(tile_buf, u_mf, false)
+    nfab = length(tbuf)
+    per_fab = Vector{NTuple{3, Float64}}(undef, nfab)
+    Threads.@threads :static for idx in 1:nfab
+        entry = @inbounds tbuf[idx]
+        th = entry[1]
+        rx, ry, rz = AMReX.bounds(th.vbx)
+        cs_arr = AMReX.iarray4(cs_mf, th)
+        @inbounds per_fab[idx] = _ground_mag_fab(
+            entry[2], cs_arr, rx, ry, rz, plo, dx, inv_dx, active, station_xyz, rmin2, inv4pi_dV, Eq,
+        )
+    end
+    sbx = 0.0; sby = 0.0; sbz = 0.0
+    @inbounds for idx in 1:nfab
+        fx, fy, fz = per_fab[idx]
+        sbx += fx; sby += fy; sbz += fz
+    end
+    return (sbx, sby, sbz)
+end
+
+function _compute_ground_mag_level(
+        solver::FluidSolver{Eq}, lev::Int, station_xyz::NTuple{3, Float64},
+        rmin2::Float64, inv4pi::Float64,
+    )::NTuple{3, Float64} where {Eq}
+    plo = AMReX.prob_lo(solver.grid, lev)
+    dx = AMReX.cell_size(solver.grid, lev)
+    inv_dx = AMReX.inv_cell_size(solver.grid, lev)
+    inv4pi_dV = inv4pi * cell_volume(solver.grid, lev)
+    active = solver.grid.active_dirs
+    u_mf = solver.state_new[lev + 1]
+    cs_mf = solver.grid.cell_status[lev + 1]
+
+    if !solver.solver_cfg.use_threading || Threads.nthreads() <= 1 || Int(AMReX.local_size(u_mf)) <= 1
+        return _ground_mag_level_serial(u_mf, cs_mf, plo, dx, inv_dx, active, station_xyz, rmin2, inv4pi_dV, Eq)
+    end
+    return _ground_mag_level_threaded(solver._tile_buf, u_mf, cs_mf, plo, dx, inv_dx, active, station_xyz, rmin2, inv4pi_dV, Eq)
+end
+
 function compute_ground_mag(
         solver::FluidSolver{Eq}, station_xyz::NTuple{3, Float64};
         r_min::Float64 = 0.0,
     )::SVector{3, Float64} where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq, AbstractMomentMaxwellEq}}
     fill_ghost_cells!(solver, solver.time)
-    acc = Ref((0.0, 0.0, 0.0))
     inv4pi = 1.0 / (4π)
-    active = solver.grid.active_dirs
     rmin2 = r_min * r_min
+    dbx = 0.0; dby = 0.0; dbz = 0.0
 
     for lev in 0:(n_levels(solver.grid) - 1)
-        plo = AMReX.prob_lo(solver.grid, lev)
-        dx = AMReX.cell_size(solver.grid, lev)
-        inv_dx = AMReX.inv_cell_size(solver.grid, lev)
-        inv4pi_dV = inv4pi * cell_volume(solver.grid, lev)
-        u_mf = solver.state_new[lev + 1]
-        cs_mf = solver.grid.cell_status[lev + 1]
-
-        AMReX.each_fab(u_mf) do mfi, vbx, u_arr
-            rx, ry, rz = AMReX.bounds(vbx)
-            cs_arr = AMReX.iarray4(cs_mf, mfi)
-            fx, fy, fz = _ground_mag_fab(
-                u_arr, cs_arr, rx, ry, rz, plo, dx, inv_dx, active, station_xyz, rmin2, inv4pi_dV, Eq,
-            )
-            a = acc[]
-            acc[] = (a[1] + fx, a[2] + fy, a[3] + fz)
-        end
+        fx, fy, fz = _compute_ground_mag_level(solver, lev, station_xyz, rmin2, inv4pi)
+        dbx += fx; dby += fy; dbz += fz
     end
 
-    dbx, dby, dbz = acc[]
     return SVector{3, Float64}(
         AMReX.parallel_reduce_sum_real(dbx),
         AMReX.parallel_reduce_sum_real(dby),

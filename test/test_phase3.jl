@@ -188,7 +188,16 @@
         tup_pic = (BoxShape((-1.0, -1.0, -1.0), (1.0, 1.0, 2.0)),)
         mark_pic_region!(grid_shared, tup_pic; buffer_width = 0.5)
         @test (@allocated mark_pic_region!(grid_shared, tup_pic; buffer_width = 0.5)) == 0
-        @test (@allocated extract_pic_coupling_state!(pic_B, pic_M, solver, 0)) == 0
-        @test (@allocated inject_pic_feedback!(solver, pic_B, pic_M, 0; alpha = 1.0)) == 0
+        if Threads.nthreads() == 1
+            @test (@allocated extract_pic_coupling_state!(pic_B, pic_M, solver, 0)) == 0
+            @test (@allocated inject_pic_feedback!(solver, pic_B, pic_M, 0; alpha = 1.0)) == 0
+        else
+            solver_ser = FluidSolver(grid_shared, phys; solver_cfg = SolverConfig(use_threading = false))
+            init_state!(solver_ser, (x, y, z) -> SVector{8, Float64}(1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.2))
+            extract_pic_coupling_state!(pic_B, pic_M, solver_ser, 0)
+            inject_pic_feedback!(solver_ser, pic_B, pic_M, 0; alpha = 1.0)
+            @test (@allocated extract_pic_coupling_state!(pic_B, pic_M, solver_ser, 0)) == 0
+            @test (@allocated inject_pic_feedback!(solver_ser, pic_B, pic_M, 0; alpha = 1.0)) == 0
+        end
     end
 end

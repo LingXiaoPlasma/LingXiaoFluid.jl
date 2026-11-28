@@ -120,6 +120,10 @@ export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
         _ = face_flux(phys, SokolovFlux(), wL, wR, 1, (0.0, 0.0, 0.0))
         _ = face_flux(phys, HlldFlux(), wL, wR, 1, (0.0, 0.0, 0.0))
 
+        phys_b0 = MhdPhysics(MhdEq; use_b0 = true, dipole_moment = (0.0, 0.0, -1.0))
+        _ = face_flux(phys_b0, RusanovFlux(), wL, wR, 1, (0.0, 0.0, -0.1))
+        _ = face_flux(phys_b0, HlldFlux(), wL, wR, 1, (0.0, 0.0, -0.1))
+
         # AMReX-free Array4View hot kernel workload
         nv_mhd = nvar(MhdEq)
         nf_mhd = nflux(MhdEq)

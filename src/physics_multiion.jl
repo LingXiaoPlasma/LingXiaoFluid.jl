@@ -86,8 +86,8 @@ function _default_multiion_prim(::Type{MultiIonEq{NF, UsePe}}) where {NF, UsePe}
     return SVector{nv, Float64}(v)
 end
 
-# Face layout: 1..nflux, +1: cmax, +2: Bn, +3: Un+, +4..6: B_face (for JxB), +7: Pe_face
-@inline nface_comp(::MultiIonPhysics{NF, UsePe}) where {NF, UsePe} = nflux(MultiIonEq{NF, UsePe}) + 7
+# Face layout: 1..nflux, +1: cmax, +2: Bn, +3: Un+, +4..6: B_face (for JxB)[, +7: Pe_face when UsePe]
+@inline nface_comp(::MultiIonPhysics{NF, UsePe}) where {NF, UsePe} = nflux(MultiIonEq{NF, UsePe}) + (UsePe ? 7 : 6)
 @inline icmax(::MultiIonPhysics{NF, UsePe}) where {NF, UsePe} = nflux(MultiIonEq{NF, UsePe}) + 1
 @inline has_b0(phys::MultiIonPhysics)::Bool = phys.use_b0
 @inline has_after_step(::MultiIonPhysics)::Bool = false
@@ -232,7 +232,7 @@ end
     ) where {NF, UsePe, NV, Flx <: AbstractFluxScheme}
     Eq = MultiIonEq{NF, UsePe}
     NFLX = nflux(Eq)
-    NFC = NFLX + 7
+    NFC = nface_comp(phys)
 
     fL, uL, upL = _multiion_phys_flux(phys, wL, dir, b0)
     fR, uR, upR = _multiion_phys_flux(phys, wR, dir, b0)
@@ -251,7 +251,9 @@ end
     out[NFLX + 4] = wHat[iBx(Eq)] + b0[1]
     out[NFLX + 5] = wHat[iBy(Eq)] + b0[2]
     out[NFLX + 6] = wHat[iBz(Eq)] + b0[3]
-    out[NFLX + 7] = UsePe ? wHat[iPe(Eq)] : 0.0
+    if UsePe
+        out[NFLX + 7] = wHat[iPe(Eq)]
+    end
     return SVector{NFC, Float64}(out)
 end
 
@@ -278,10 +280,16 @@ end
     jxb_y = jz * bx - jx * bz
     jxb_z = jx * by - jy * bx
 
-    ipef = NFLX + 7
-    gpe_x = UsePe ? (face_hi[1][ipef] - face_lo[1][ipef]) * inv_dx[1] : 0.0
-    gpe_y = UsePe ? (face_hi[2][ipef] - face_lo[2][ipef]) * inv_dx[2] : 0.0
-    gpe_z = UsePe ? (face_hi[3][ipef] - face_lo[3][ipef]) * inv_dx[3] : 0.0
+    if UsePe
+        ipef = NFLX + 7
+        gpe_x = (face_hi[1][ipef] - face_lo[1][ipef]) * inv_dx[1]
+        gpe_y = (face_hi[2][ipef] - face_lo[2][ipef]) * inv_dx[2]
+        gpe_z = (face_hi[3][ipef] - face_lo[3][ipef]) * inv_dx[3]
+    else
+        gpe_x = 0.0
+        gpe_y = 0.0
+        gpe_z = 0.0
+    end
 
     inv_ne = 1.0 / max(1.0e-30, ne)
     # Comoving E = (J x B - grad Pe) / ne

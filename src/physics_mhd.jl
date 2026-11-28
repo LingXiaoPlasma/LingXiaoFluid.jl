@@ -15,7 +15,7 @@ Single-fluid MHD physics configuration and device-equivalent pure Julia kernels 
 State vector stores `(Rho, [Sp...], Mx, My, Mz, Bx1, By1, Bz1, [Hyp], [Pe], [Ppar], P)` with
 pressures (not total energy) in the state array, matching BATS-R-US / C++ LingXiaoFluid.
 """
-struct MhdPhysics{Eq <: AbstractSingleFluidMhd, NV} <: AbstractPhysics{Eq}
+struct MhdPhysics{Eq <: AbstractSingleFluidMhd, NV, UseB0} <: AbstractPhysics{Eq}
     gamma::Float64
     gamma_m1::Float64
     inv_gamma_m1::Float64
@@ -99,7 +99,7 @@ function MhdPhysics(
     c_eff = c_light * c_light_factor
     c2 = c_eff * c_eff
     inv_c2 = (use_boris || use_boris_simple) ? (1.0 / c2) : 0.0
-    return MhdPhysics{Eq, nv}(
+    return MhdPhysics{Eq, nv, use_b0}(
         gamma, gamma - 1.0, 1.0 / (gamma - 1.0),
         gamma_e, gamma_e - 1.0, 1.0 / (gamma_e - 1.0),
         use_hyp && LingXiaoFluid.use_hyp(Eq), speed_hyp, hyp_decay,
@@ -135,22 +135,26 @@ function _default_mhd_prim(::Type{Eq}) where {Eq <: AbstractSingleFluidMhd}
     return SVector{nv, Float64}(v)
 end
 
-# Face data layout for MhdPhysics:
-#   1..nflux(Eq) : numerical fluxes (state vars + Energy)
-#   nflux+1      : cmax (max wave speed)
-#   nflux+2      : Bn (face average of normal B1)
-#   nflux+3      : Un (normal velocity for div u)
-#   nflux+4      : dBn (half jump of normal B1)
-#   nflux+5..7   : B0x, B0y, B0z at face
-#   nflux+8..10  : Uavg_x, Uavg_y, Uavg_z (for anisotropic grad u; zero otherwise)
-@inline nface_comp(::MhdPhysics{Eq}) where {Eq} = nflux(Eq) + 10
+# Compact face data layout for MhdPhysics{Eq, NV, UseB0}:
+#   1..nflux(Eq)       : numerical fluxes (state vars + Energy)
+#   nflux+1            : cmax (max wave speed)
+#   nflux+2            : Bn (face average of normal B1)
+#   nflux+3            : Un (normal velocity for div u)
+#   if UseB0:
+#     nflux+4          : dBn (half jump of normal B1)
+#     nflux+5..7       : B0x, B0y, B0z at face
+#   if use_aniso(Eq):
+#     next 3 slots     : Uavg_x, Uavg_y, Uavg_z (for anisotropic grad u)
+@inline nface_comp(::MhdPhysics{Eq, NV, UseB0}) where {Eq, NV, UseB0} =
+    nflux(Eq) + 3 + (UseB0 ? 4 : 0) + (use_aniso(Eq) ? 3 : 0)
 @inline icmax(::MhdPhysics{Eq}) where {Eq} = nflux(Eq) + 1
 @inline ibn(::MhdPhysics{Eq}) where {Eq} = nflux(Eq) + 2
 @inline iun(::MhdPhysics{Eq}) where {Eq} = nflux(Eq) + 3
 @inline idbn(::MhdPhysics{Eq}) where {Eq} = nflux(Eq) + 4
 @inline ib0_face(::MhdPhysics{Eq}) where {Eq} = nflux(Eq) + 5
-@inline iuavg_face(::MhdPhysics{Eq}) where {Eq} = nflux(Eq) + 8
-@inline has_b0(phys::MhdPhysics)::Bool = phys.use_b0
+@inline iuavg_face(::MhdPhysics{Eq, NV, UseB0}) where {Eq, NV, UseB0} =
+    nflux(Eq) + 4 + (UseB0 ? 4 : 0)
+@inline has_b0(::MhdPhysics{Eq, NV, UseB0}) where {Eq, NV, UseB0} = UseB0
 @inline has_after_step(phys::MhdPhysics{Eq}) where {Eq} = use_aniso(Eq) && phys.tau_aniso > 0.0
 
 """
@@ -158,8 +162,9 @@ end
 
 Analytic dipole magnetic field `B0(r) = (3 (m·r̂) r̂ - m) / r^3`.
 """
-@inline function eval_b0(phys::MhdPhysics, x::Float64, y::Float64, z::Float64)::NTuple{3, Float64}
-    phys.use_b0 || return (0.0, 0.0, 0.0)
+@inline eval_b0(::MhdPhysics{Eq, NV, false}, ::Float64, ::Float64, ::Float64) where {Eq, NV} = (0.0, 0.0, 0.0)
+
+@inline function eval_b0(phys::MhdPhysics{Eq, NV, true}, x::Float64, y::Float64, z::Float64)::NTuple{3, Float64} where {Eq, NV}
     rx = x - phys.dipole_center[1]
     ry = y - phys.dipole_center[2]
     rz = z - phys.dipole_center[3]
@@ -595,12 +600,12 @@ Compute numerical flux and auxiliary face quantities (`cmax, Bn, Un, dBn, B0, Ua
 Matches `MhdPhysics::face_flux` in C++ LingXiaoFluid.
 """
 @inline function face_flux(
-        phys::MhdPhysics{Eq, NV}, scheme::Flx,
+        phys::MhdPhysics{Eq, NV, UseB0}, scheme::Flx,
         wLeft::SVector{NV, Float64}, wRight::SVector{NV, Float64},
         ::Val{Dir}, b0::NTuple{3, Float64},
-    ) where {Eq, NV, Flx <: AbstractFluxScheme, Dir}
+    ) where {Eq, NV, UseB0, Flx <: AbstractFluxScheme, Dir}
     NF = nflux(Eq)
-    NFC = NF + 10
+    NFC = nface_comp(phys)
     ibn_idx = iBx(Eq) + Dir - 1
     iun_idx = iRhoUx(Eq) + Dir - 1
 
@@ -689,16 +694,18 @@ Matches `MhdPhysics::face_flux` in C++ LingXiaoFluid.
         cmax_dt = max(cmax_dt, phys.speed_hyp)
     end
 
-    uavg_x = 0.5 * (wLeft[iRhoUx(Eq)] + wRight[iRhoUx(Eq)])
-    uavg_y = 0.5 * (wLeft[iRhoUy(Eq)] + wRight[iRhoUy(Eq)])
-    uavg_z = 0.5 * (wLeft[iRhoUz(Eq)] + wRight[iRhoUz(Eq)])
-
     if Eq === MhdEq
-        return SVector{19, Float64}(
-            flx[1], flx[2], flx[3], flx[4], flx[5], flx[6], flx[7], flx[8], flx[9],
-            cmax_dt, bn_avg, face_un, dbn, b0[1], b0[2], b0[3],
-            uavg_x, uavg_y, uavg_z,
-        )
+        if !UseB0
+            return SVector{12, Float64}(
+                flx[1], flx[2], flx[3], flx[4], flx[5], flx[6], flx[7], flx[8], flx[9],
+                cmax_dt, bn_avg, face_un,
+            )
+        else
+            return SVector{16, Float64}(
+                flx[1], flx[2], flx[3], flx[4], flx[5], flx[6], flx[7], flx[8], flx[9],
+                cmax_dt, bn_avg, face_un, dbn, b0[1], b0[2], b0[3],
+            )
+        end
     end
 
     out = MVector{NFC, Float64}(undef)
@@ -708,13 +715,18 @@ Matches `MhdPhysics::face_flux` in C++ LingXiaoFluid.
     out[NF + 1] = cmax_dt
     out[NF + 2] = bn_avg
     out[NF + 3] = face_un
-    out[NF + 4] = dbn
-    out[NF + 5] = b0[1]
-    out[NF + 6] = b0[2]
-    out[NF + 7] = b0[3]
-    out[NF + 8] = uavg_x
-    out[NF + 9] = uavg_y
-    out[NF + 10] = uavg_z
+    if UseB0
+        out[NF + 4] = dbn
+        out[NF + 5] = b0[1]
+        out[NF + 6] = b0[2]
+        out[NF + 7] = b0[3]
+    end
+    if use_aniso(Eq)
+        iu = iuavg_face(phys)
+        out[iu] = 0.5 * (wLeft[iRhoUx(Eq)] + wRight[iRhoUx(Eq)])
+        out[iu + 1] = 0.5 * (wLeft[iRhoUy(Eq)] + wRight[iRhoUy(Eq)])
+        out[iu + 2] = 0.5 * (wLeft[iRhoUz(Eq)] + wRight[iRhoUz(Eq)])
+    end
     return SVector{NFC, Float64}(out)
 end
 
@@ -757,12 +769,12 @@ Update one cell with flux divergence `R`, Powell 8-wave / B0 / Pe / Aniso source
 Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity check.
 """
 @inline function update_cell(
-        phys::MhdPhysics{Eq, NV},
+        phys::MhdPhysics{Eq, NV, UseB0},
         u0::SVector{NV, Float64}, u::SVector{NV, Float64}, R::SVector{NF, Float64},
         face_lo::NTuple{3, SVector{NFC, Float64}}, face_hi::NTuple{3, SVector{NFC, Float64}},
         inv_dx::NTuple{3, Float64}, xyz::NTuple{3, Float64},
         dt::Float64, stage::StageInfo,
-    )::Tuple{SVector{NV, Float64}, Bool} where {Eq, NV, NF, NFC}
+    )::Tuple{SVector{NV, Float64}, Bool} where {Eq, NV, UseB0, NF, NFC}
     b0 = eval_b0(phys, xyz[1], xyz[2], xyz[3])
 
     src = MVector{NF, Float64}(undef)
@@ -771,9 +783,6 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
     # Helper to compute divergence of extra face slot `idx`
     c_bn = ibn(phys)
     c_un = iun(phys)
-    c_dbn = idbn(phys)
-    c_b0 = ib0_face(phys)
-    c_uavg = iuavg_face(phys)
 
     div_bn = (face_hi[1][c_bn] - face_lo[1][c_bn]) * inv_dx[1] +
         (face_hi[2][c_bn] - face_lo[2][c_bn]) * inv_dx[2] +
@@ -785,6 +794,7 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
     is_conserv = !phys.use_non_conservative
 
     if use_aniso(Eq)
+        c_uavg = iuavg_face(phys)
         fbx = u[iBx(Eq)] + b0[1]
         fby = u[iBy(Eq)] + b0[2]
         fbz = u[iBz(Eq)] + b0[3]
@@ -834,7 +844,9 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
         src[iRhoUz(Eq)] -= div_bn * bz
         src[iEnergy(Eq)] -= div_bn * (bx * vx + by * vy + bz * vz)
 
-        if phys.use_b0
+        if UseB0
+            c_dbn = idbn(phys)
+            c_b0 = ib0_face(phys)
             div_b_int = div_bn
             for d in 1:3
                 dbn_lo = face_lo[d][c_dbn] * inv_dx[d]

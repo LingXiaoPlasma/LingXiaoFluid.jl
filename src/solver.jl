@@ -40,10 +40,13 @@ mutable struct FluidSolver{
     step::Int
     time_new::Vector{Float64}
     time_old::Vector{Float64}
-    # Reusable scratch accumulators (eliminates per-step Ref allocations)
+    # Reusable scratch accumulators & thread tile buffers (eliminates per-step heap allocations)
     _n_bad_acc::Int
     _max_rate_acc::Float64
     _sample_buf::Vector{Float64}
+    _tile_buf::Vector{_TileEntry}
+    _nbad_buf::Vector{Int}
+    _rate_buf::Vector{Float64}
     # Profiling
     timer::TimerOutput
 end
@@ -90,7 +93,7 @@ function FluidSolver(
         grid, phys, lim, flx, solver_cfg, amr_cfg, bc_cfg, units, vary_bc_fn,
         state_new, state_old, fluxes, flux_regs, ScratchMultiFabPool(),
         0.0, 0.0, 0, zeros(Float64, nlev), zeros(Float64, nlev),
-        0, 0.0, zeros(Float64, nv),
+        0, 0.0, zeros(Float64, nv), _TileEntry[], Int[], Float64[],
         TimerOutput(),
     )
 end
@@ -152,8 +155,15 @@ function fill_ghost_cells_level!(solver::FluidSolver{Eq}, lev::Int, time::Float6
         )
         AMReX.fill_boundary!(mf, geom)
     end
-    apply_outer_bc!(mf, solver.grid, lev, solver.bc_cfg, solver.phys; time = time, vary_fn = solver.vary_bc_fn)
-    apply_body_bc!(mf, solver.grid, lev, solver.phys)
+    apply_outer_bc!(
+        mf, solver.grid, lev, solver.bc_cfg, solver.phys;
+        time = time, vary_fn = solver.vary_bc_fn,
+        use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
+    )
+    apply_body_bc!(
+        mf, solver.grid, lev, solver.phys;
+        use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
+    )
     return nothing
 end
 
@@ -335,7 +345,7 @@ end
         AMReX.set_val!(f_mf, 0.0)
         return nothing
     end
-    AMReX.each_fab(f_mf) do mfi, fbx, f_arr
+    _each_fab(f_mf, solver.solver_cfg.use_threading, solver._tile_buf; allow_tiling = true) do mfi, fbx, f_arr
         rx, ry, rz = AMReX.bounds(fbx)
         u_arr = AMReX.array4(u_mf, mfi)
         _compute_fluxes_dir_fab!(
@@ -507,6 +517,93 @@ end
     end
 end
 
+function _update_cells_level_serial!(
+        solver::FluidSolver, u0_mf, u_mf, cs_mf, fx_mf, fy_mf, fz_mf,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        ::Val{ActiveDirs}, dt_stage::Float64, cfl::Float64, stage::StageInfo,
+        nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
+    )::Int where {ActiveDirs, NV, NF, NFC}
+    solver._n_bad_acc = 0
+    phys = solver.phys
+    AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        solver._n_bad_acc += _update_cells_fab!(
+            AMReX.array4(u0_mf, mfi),
+            u_arr,
+            AMReX.iarray4(cs_mf, mfi),
+            AMReX.array4(fx_mf, mfi),
+            AMReX.array4(fy_mf, mfi),
+            AMReX.array4(fz_mf, mfi),
+            rx, ry, rz, plo, dx, inv_dx, Val(ActiveDirs),
+            dt_stage, cfl, stage,
+            phys, nv, nf, nfc,
+        )
+    end
+    return solver._n_bad_acc
+end
+
+@noinline function _update_cells_run_threaded!(
+        tbuf::Vector{_TileEntry}, nbuf::Vector{Int}, ntiles::Int,
+        u0_mf, cs_mf, fx_mf, fy_mf, fz_mf,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        ::Val{ActiveDirs}, dt_stage::Float64, cfl::Float64, stage::StageInfo,
+        phys::Phys, nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
+    )::Int where {ActiveDirs, Phys, NV, NF, NFC}
+    length(nbuf) < ntiles && resize!(nbuf, ntiles)
+    Threads.@threads :static for idx in 1:ntiles
+        entry = @inbounds tbuf[idx]
+        th = entry[1]
+        rx, ry, rz = AMReX.bounds(th.vbx)
+        @inbounds nbuf[idx] = _update_cells_fab!(
+            AMReX.array4(u0_mf, th),
+            entry[2],
+            AMReX.iarray4(cs_mf, th),
+            AMReX.array4(fx_mf, th),
+            AMReX.array4(fy_mf, th),
+            AMReX.array4(fz_mf, th),
+            rx, ry, rz, plo, dx, inv_dx, Val(ActiveDirs),
+            dt_stage, cfl, stage,
+            phys, nv, nf, nfc,
+        )
+    end
+    total_bad = 0
+    @inbounds for idx in 1:ntiles
+        total_bad += nbuf[idx]
+    end
+    return total_bad
+end
+
+@noinline function _update_cells_level_threaded!(
+        solver::FluidSolver, u0_mf, u_mf, cs_mf, fx_mf, fy_mf, fz_mf,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        ::Val{ActiveDirs}, dt_stage::Float64, cfl::Float64, stage::StageInfo,
+        nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
+    )::Int where {ActiveDirs, NV, NF, NFC}
+    nloc = Int(AMReX.local_size(u_mf))
+    nloc == 0 && return 0
+    do_tile = nloc < Threads.nthreads()
+    tbuf = _collect_tiles!(solver._tile_buf, u_mf, do_tile)
+    ntiles = length(tbuf)
+    ntiles == 0 && return 0
+    if ntiles == 1
+        e1 = @inbounds tbuf[1]
+        th1 = e1[1]
+        rx1, ry1, rz1 = AMReX.bounds(th1.vbx)
+        return _update_cells_fab!(
+            AMReX.array4(u0_mf, th1), e1[2], AMReX.iarray4(cs_mf, th1),
+            AMReX.array4(fx_mf, th1), AMReX.array4(fy_mf, th1), AMReX.array4(fz_mf, th1),
+            rx1, ry1, rz1, plo, dx, inv_dx, Val(ActiveDirs),
+            dt_stage, cfl, stage, solver.phys, nv, nf, nfc,
+        )
+    end
+    return _update_cells_run_threaded!(
+        tbuf, solver._nbad_buf, ntiles,
+        u0_mf, cs_mf, fx_mf, fy_mf, fz_mf,
+        plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage,
+        solver.phys, nv, nf, nfc,
+    )
+end
+
 function _update_cells_level_typed!(
         solver::FluidSolver{Eq}, lev::Int, dt_stage::Float64, stage::StageInfo, ::Val{ActiveDirs},
     )::Int where {Eq, ActiveDirs}
@@ -522,22 +619,16 @@ function _update_cells_level_typed!(
     nfc = Val(nface_comp(solver.phys))
     cfl = solver.solver_cfg.cfl
 
-    solver._n_bad_acc = 0
-    AMReX.each_fab(u_mf) do mfi, vbx, u_arr
-        rx, ry, rz = AMReX.bounds(vbx)
-        solver._n_bad_acc += _update_cells_fab!(
-            AMReX.array4(u0_mf, mfi),
-            u_arr,
-            AMReX.iarray4(cs_mf, mfi),
-            AMReX.array4(fx_mf, mfi),
-            AMReX.array4(fy_mf, mfi),
-            AMReX.array4(fz_mf, mfi),
-            rx, ry, rz, plo, dx, inv_dx, Val(ActiveDirs),
-            dt_stage, cfl, stage,
-            solver.phys, nv, nf, nfc,
+    if !solver.solver_cfg.use_threading || Threads.nthreads() <= 1
+        return _update_cells_level_serial!(
+            solver, u0_mf, u_mf, cs_mf, fx_mf, fy_mf, fz_mf,
+            plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc,
         )
     end
-    return solver._n_bad_acc
+    return _update_cells_level_threaded!(
+        solver, u0_mf, u_mf, cs_mf, fx_mf, fy_mf, fz_mf,
+        plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc,
+    )
 end
 
 function update_cells_level!(solver::FluidSolver, lev::Int, dt_stage::Float64, stage::StageInfo)::Int
@@ -604,24 +695,30 @@ function average_down!(solver::FluidSolver{Eq}) where {Eq}
     return nothing
 end
 
+function _after_step_level!(solver::FluidSolver{Eq}, lev::Int, dt::Float64, ::Val{NV}) where {Eq, NV}
+    u_mf = solver.state_new[lev + 1]
+    cs_mf = solver.grid.cell_status[lev + 1]
+    phys = solver.phys
+    _each_fab(u_mf, solver.solver_cfg.use_threading, solver._tile_buf; allow_tiling = true) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        cs_arr = AMReX.iarray4(cs_mf, mfi)
+        @inbounds for k in rz, j in ry, i in rx
+            Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
+            uc = _load_svec(u_arr, i, j, k, Val(NV))
+            un = after_step_cell(phys, uc, dt)
+            for n in 1:NV
+                u_arr[i, j, k, n] = un[n]
+            end
+        end
+    end
+    return nothing
+end
+
 function after_step!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
     has_after_step(solver.phys) || return nothing
     nv = Val(nvar(Eq))
     for lev in 0:(n_levels(solver.grid) - 1)
-        u_mf = solver.state_new[lev + 1]
-        cs_mf = solver.grid.cell_status[lev + 1]
-        AMReX.each_fab(u_mf) do mfi, vbx, u_arr
-            rx, ry, rz = AMReX.bounds(vbx)
-            cs_arr = AMReX.iarray4(cs_mf, mfi)
-            @inbounds for k in rz, j in ry, i in rx
-                Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
-                uc = _load_svec(u_arr, i, j, k, nv)
-                un = after_step_cell(solver.phys, uc, dt)
-                for n in 1:nvar(Eq)
-                    u_arr[i, j, k, n] = un[n]
-                end
-            end
-        end
+        _after_step_level!(solver, lev, dt, nv)
     end
     return nothing
 end
@@ -629,6 +726,80 @@ end
 # ==============================================================================
 # 6. CFL Time Step Reduction & Full Explicit Advance
 # ==============================================================================
+
+function _level_dt_fab(
+        u_arr, cs_arr,
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        active::NTuple{3, Bool}, phys::Phys, nv::Val{NV},
+    )::Float64 where {Phys, NV}
+    local_max = 0.0
+    @inbounds for k in rz, j in ry, i in rx
+        Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
+        uc = _load_svec(u_arr, i, j, k, nv)
+        rate = _cell_wave_rate(phys, uc, plo, dx, inv_dx, active, i, j, k)
+        rate > local_max && (local_max = rate)
+    end
+    return local_max
+end
+
+function _level_dt_serial(
+        solver::FluidSolver, u_mf, cs_mf,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        active::NTuple{3, Bool}, phys::Phys, nv::Val{NV},
+    )::Float64 where {Phys, NV}
+    solver._max_rate_acc = 0.0
+    AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        cs_arr = AMReX.iarray4(cs_mf, mfi)
+        local_max = _level_dt_fab(u_arr, cs_arr, rx, ry, rz, plo, dx, inv_dx, active, phys, nv)
+        local_max > solver._max_rate_acc && (solver._max_rate_acc = local_max)
+    end
+    return solver._max_rate_acc
+end
+
+@noinline function _level_dt_run_threaded(
+        tbuf::Vector{_TileEntry}, rbuf::Vector{Float64}, ntiles::Int,
+        cs_mf, plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        active::NTuple{3, Bool}, phys::Phys, nv::Val{NV},
+    )::Float64 where {Phys, NV}
+    length(rbuf) < ntiles && resize!(rbuf, ntiles)
+    Threads.@threads :static for idx in 1:ntiles
+        entry = @inbounds tbuf[idx]
+        th = entry[1]
+        rx, ry, rz = AMReX.bounds(th.vbx)
+        @inbounds rbuf[idx] = _level_dt_fab(
+            entry[2], AMReX.iarray4(cs_mf, th),
+            rx, ry, rz, plo, dx, inv_dx, active, phys, nv,
+        )
+    end
+    m = 0.0
+    @inbounds for idx in 1:ntiles
+        r = rbuf[idx]
+        r > m && (m = r)
+    end
+    return m
+end
+
+@noinline function _level_dt_threaded(
+        solver::FluidSolver, u_mf, cs_mf,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        active::NTuple{3, Bool}, phys::Phys, nv::Val{NV},
+    )::Float64 where {Phys, NV}
+    nloc = Int(AMReX.local_size(u_mf))
+    nloc == 0 && return 0.0
+    do_tile = nloc < Threads.nthreads()
+    tbuf = _collect_tiles!(solver._tile_buf, u_mf, do_tile)
+    ntiles = length(tbuf)
+    ntiles == 0 && return 0.0
+    if ntiles == 1
+        e1 = @inbounds tbuf[1]
+        th1 = e1[1]
+        rx1, ry1, rz1 = AMReX.bounds(th1.vbx)
+        return _level_dt_fab(e1[2], AMReX.iarray4(cs_mf, th1), rx1, ry1, rz1, plo, dx, inv_dx, active, phys, nv)
+    end
+    return _level_dt_run_threaded(tbuf, solver._rate_buf, ntiles, cs_mf, plo, dx, inv_dx, active, phys, nv)
+end
 
 function compute_level_dt(solver::FluidSolver{Eq}, lev::Int)::Float64 where {Eq}
     u_mf = solver.state_new[lev + 1]
@@ -638,21 +809,14 @@ function compute_level_dt(solver::FluidSolver{Eq}, lev::Int)::Float64 where {Eq}
     inv_dx = AMReX.inv_cell_size(solver.grid, lev)
     active = solver.grid.active_dirs
     nv = Val(nvar(Eq))
-    solver._max_rate_acc = 0.0
+    phys = solver.phys
 
-    AMReX.each_fab(u_mf) do mfi, vbx, u_arr
-        rx, ry, rz = AMReX.bounds(vbx)
-        cs_arr = AMReX.iarray4(cs_mf, mfi)
-        local_max = 0.0
-        @inbounds for k in rz, j in ry, i in rx
-            Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
-            uc = _load_svec(u_arr, i, j, k, nv)
-            rate = _cell_wave_rate(solver.phys, uc, plo, dx, inv_dx, active, i, j, k)
-            rate > local_max && (local_max = rate)
-        end
-        local_max > solver._max_rate_acc && (solver._max_rate_acc = local_max)
+    max_local = if !solver.solver_cfg.use_threading || Threads.nthreads() <= 1
+        _level_dt_serial(solver, u_mf, cs_mf, plo, dx, inv_dx, active, phys, nv)
+    else
+        _level_dt_threaded(solver, u_mf, cs_mf, plo, dx, inv_dx, active, phys, nv)
     end
-    max_rate = AMReX.parallel_reduce_max_real(solver._max_rate_acc)
+    max_rate = AMReX.parallel_reduce_max_real(max_local)
     return max_rate > 0.0 ? (solver.solver_cfg.cfl / max_rate) : 1.0e30
 end
 
