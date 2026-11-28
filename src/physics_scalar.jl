@@ -8,6 +8,11 @@ Supertype for equation-specific physics functors implementing `cons_to_prim`, `f
 """
 abstract type AbstractPhysics{Eq <: AbstractEquation} end
 
+@inline face_flux(
+    phys::AbstractPhysics, scheme::AbstractFluxScheme,
+    wL, wR, ::Val{Dir}, b0::NTuple{3, Float64},
+) where {Dir} = face_flux(phys, scheme, wL, wR, Dir, b0)
+
 """
     StageInfo
 

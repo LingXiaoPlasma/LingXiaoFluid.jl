@@ -48,34 +48,26 @@ function regrid!(solver::FluidSolver{Eq}, time::Float64) where {Eq}
             # Tag relative undivided gradient on `gvar`
             if lev < old_nlev && thresh > 0.0
                 umf = old_states[lev + 1]
-                mfi = AMReX.JlMFIter(umf, false)
-                try
-                    while AMReX.is_valid(mfi)
-                        vbx = AMReX.valid_box(mfi)
-                        rx, ry, rz = AMReX.bounds(vbx)
-                        uarr = AMReX.array4(umf, mfi)
-                        tarr = AMReX.tag_array4(tags, mfi)
-                        @inbounds for k in rz, j in ry, i in rx
-                            v0 = uarr[i, j, k, gvar]
-                            denom = max(abs(v0), 1.0e-12)
-                            gmax = 0.0
-                            if active[1]
-                                gmax = max(gmax, abs(uarr[i + 1, j, k, gvar] - uarr[i - 1, j, k, gvar]) / (2.0 * denom))
-                            end
-                            if active[2]
-                                gmax = max(gmax, abs(uarr[i, j + 1, k, gvar] - uarr[i, j - 1, k, gvar]) / (2.0 * denom))
-                            end
-                            if active[3]
-                                gmax = max(gmax, abs(uarr[i, j, k + 1, gvar] - uarr[i, j, k - 1, gvar]) / (2.0 * denom))
-                            end
-                            if gmax >= thresh
-                                tarr[i, j, k, 1] = Int8(AMReX.TagSet)
-                            end
+                AMReX.each_fab(umf) do mfi, vbx, uarr
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    tarr = AMReX.tag_array4(tags, mfi)
+                    @inbounds for k in rz, j in ry, i in rx
+                        v0 = uarr[i, j, k, gvar]
+                        denom = max(abs(v0), 1.0e-12)
+                        gmax = 0.0
+                        if active[1]
+                            gmax = max(gmax, abs(uarr[i + 1, j, k, gvar] - uarr[i - 1, j, k, gvar]) / (2.0 * denom))
                         end
-                        AMReX.next!(mfi)
+                        if active[2]
+                            gmax = max(gmax, abs(uarr[i, j + 1, k, gvar] - uarr[i, j - 1, k, gvar]) / (2.0 * denom))
+                        end
+                        if active[3]
+                            gmax = max(gmax, abs(uarr[i, j, k + 1, gvar] - uarr[i, j, k - 1, gvar]) / (2.0 * denom))
+                        end
+                        if gmax >= thresh
+                            tarr[i, j, k, 1] = Int8(AMReX.TagSet)
+                        end
                     end
-                finally
-                    AMReX.close!(mfi)
                 end
             end
         end

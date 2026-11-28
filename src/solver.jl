@@ -40,6 +40,10 @@ mutable struct FluidSolver{
     step::Int
     time_new::Vector{Float64}
     time_old::Vector{Float64}
+    # Reusable scratch accumulators (eliminates per-step Ref allocations)
+    _n_bad_acc::Int
+    _max_rate_acc::Float64
+    _sample_buf::Vector{Float64}
     # Profiling
     timer::TimerOutput
 end
@@ -86,6 +90,7 @@ function FluidSolver(
         grid, phys, lim, flx, solver_cfg, amr_cfg, bc_cfg, units, vary_bc_fn,
         state_new, state_old, fluxes, flux_regs, ScratchMultiFabPool(),
         0.0, 0.0, 0, zeros(Float64, nlev), zeros(Float64, nlev),
+        0, 0.0, zeros(Float64, nv),
         TimerOutput(),
     )
 end
@@ -165,36 +170,111 @@ end
 # 2. Fused Face Reconstruction & Numerical Flux Kernel (Zero-Allocation)
 # ==============================================================================
 
+@inline function _load_svec_linear(ptr::Ptr{Float64}, base::Int, stride_c::Int, ::Val{NV})::SVector{NV, Float64} where {NV}
+    return SVector{NV, Float64}(ntuple(n -> unsafe_load(ptr, base + (n - 1) * stride_c), Val(NV)))
+end
+
+@inline function _store_svec_linear!(ptr::Ptr{Float64}, base::Int, stride_c::Int, v::SVector{NC, Float64}, ::Val{NC}) where {NC}
+    @inbounds for c in 1:NC
+        unsafe_store!(ptr, v[c], base + (c - 1) * stride_c)
+    end
+    return nothing
+end
+
 @inline function _load_svec(arr, i::Int, j::Int, k::Int, ::Val{NV})::SVector{NV, Float64} where {NV}
     return SVector{NV, Float64}(ntuple(n -> @inbounds(arr[i, j, k, n]), Val(NV)))
 end
 
-@inline function _reconstruct_vec(
-        lim::Lim,
-        w1::SVector{NV, Float64}, w2::SVector{NV, Float64},
-        w3::SVector{NV, Float64}, w4::SVector{NV, Float64},
-        beta::Float64,
-    )::Tuple{SVector{NV, Float64}, SVector{NV, Float64}} where {Lim <: AbstractLimiter, NV}
-    wL = MVector{NV, Float64}(undef)
-    wR = MVector{NV, Float64}(undef)
-    @inbounds for n in 1:NV
-        l, r = reconstruct(lim, w1[n], w2[n], w3[n], w4[n], beta)
-        wL[n] = l
-        wR[n] = r
+function _compute_fluxes_dir_fab!(
+        u_arr::AMReX.Array4View{Float64}, f_arr::AMReX.Array4View{Float64},
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        ::Val{Dir}, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        phys::Phys, lim::Lim, flx::Flx, beta::Float64,
+        ::Val{NV}, ::Val{NFC},
+    ) where {Dir, Phys, Lim, Flx, NV, NFC}
+    use_b0_flag = has_b0(phys)
+    nx_u = u_arr.dims[1]; ny_u = u_arr.dims[2]
+    stride_cu = nx_u * ny_u * u_arr.dims[3]
+    lo1_u, lo2_u, lo3_u = u_arr.lo
+    ptr_u = u_arr.ptr
+
+    nx_f = f_arr.dims[1]; ny_f = f_arr.dims[2]
+    stride_cf = nx_f * ny_f * f_arr.dims[3]
+    lo1_f, lo2_f, lo3_f = f_arr.lo
+    ptr_f = f_arr.ptr
+
+    i0 = first(rx)
+    nlen = length(rx)
+    nlen <= 0 && return nothing
+
+    if Dir == 1
+        @inbounds for k in rz, j in ry
+            u_row = (i0 - lo1_u) + nx_u * ((j - lo2_u) + ny_u * (k - lo3_u)) + 1
+            f_row = (i0 - lo1_f) + nx_f * ((j - lo2_f) + ny_f * (k - lo3_f)) + 1
+            yf = plo[2] + (j + 0.5) * dx[2]
+            zf = plo[3] + (k + 0.5) * dx[3]
+            if Lim === FirstOrderLimiter
+                w2 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 1, stride_cu, Val(NV)))
+                for ii in 0:(nlen - 1)
+                    w3 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row + ii, stride_cu, Val(NV)))
+                    b0 = use_b0_flag ? eval_b0(phys, plo[1] + (i0 + ii) * dx[1], yf, zf) : (0.0, 0.0, 0.0)
+                    fdata = face_flux(phys, flx, w2, w3, Val(1), b0)
+                    _store_svec_linear!(ptr_f, f_row + ii, stride_cf, fdata, Val(NFC))
+                    w2 = w3
+                end
+            else
+                w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 2, stride_cu, Val(NV)))
+                w2 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 1, stride_cu, Val(NV)))
+                w3 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row, stride_cu, Val(NV)))
+                for ii in 0:(nlen - 1)
+                    w4 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row + ii + 1, stride_cu, Val(NV)))
+                    wL, wR = _reconstruct_vec(lim, w1, w2, w3, w4, beta)
+                    b0 = use_b0_flag ? eval_b0(phys, plo[1] + (i0 + ii) * dx[1], yf, zf) : (0.0, 0.0, 0.0)
+                    fdata = face_flux(phys, flx, wL, wR, Val(1), b0)
+                    _store_svec_linear!(ptr_f, f_row + ii, stride_cf, fdata, Val(NFC))
+                    w1 = w2
+                    w2 = w3
+                    w3 = w4
+                end
+            end
+        end
+    else
+        stride_step = Dir == 2 ? nx_u : (nx_u * ny_u)
+        @inbounds for k in rz, j in ry
+            u_row = (i0 - lo1_u) + nx_u * ((j - lo2_u) + ny_u * (k - lo3_u)) + 1
+            f_row = (i0 - lo1_f) + nx_f * ((j - lo2_f) + ny_f * (k - lo3_f)) + 1
+            yf = plo[2] + (Dir == 2 ? j : j + 0.5) * dx[2]
+            zf = plo[3] + (Dir == 3 ? k : k + 0.5) * dx[3]
+            for ii in 0:(nlen - 1)
+                ub = u_row + ii
+                w2 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub - stride_step, stride_cu, Val(NV)))
+                w3 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub, stride_cu, Val(NV)))
+                if Lim === FirstOrderLimiter
+                    wL, wR = w2, w3
+                else
+                    w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub - 2 * stride_step, stride_cu, Val(NV)))
+                    w4 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub + stride_step, stride_cu, Val(NV)))
+                    wL, wR = _reconstruct_vec(lim, w1, w2, w3, w4, beta)
+                end
+                b0 = use_b0_flag ? eval_b0(phys, plo[1] + (i0 + ii + 0.5) * dx[1], yf, zf) : (0.0, 0.0, 0.0)
+                fdata = face_flux(phys, flx, wL, wR, Val(Dir), b0)
+                _store_svec_linear!(ptr_f, f_row + ii, stride_cf, fdata, Val(NFC))
+            end
+        end
     end
-    return SVector{NV, Float64}(wL), SVector{NV, Float64}(wR)
+    return nothing
 end
 
 function _compute_fluxes_dir_fab!(
         u_arr, f_arr,
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
-        dir::Int, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        ::Val{Dir}, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
         phys::Phys, lim::Lim, flx::Flx, beta::Float64,
         ::Val{NV}, ::Val{NFC},
-    ) where {Phys, Lim, Flx, NV, NFC}
-    di = dir == 1 ? 1 : 0
-    dj = dir == 2 ? 1 : 0
-    dk = dir == 3 ? 1 : 0
+    ) where {Dir, Phys, Lim, Flx, NV, NFC}
+    di = Dir == 1 ? 1 : 0
+    dj = Dir == 2 ? 1 : 0
+    dk = Dir == 3 ? 1 : 0
     use_b0_flag = has_b0(phys)
 
     @inbounds for k in rz, j in ry, i in rx
@@ -214,18 +294,54 @@ function _compute_fluxes_dir_fab!(
         end
 
         if use_b0_flag
-            xf = plo[1] + (dir == 1 ? i : i + 0.5) * dx[1]
-            yf = plo[2] + (dir == 2 ? j : j + 0.5) * dx[2]
-            zf = plo[3] + (dir == 3 ? k : k + 0.5) * dx[3]
+            xf = plo[1] + (Dir == 1 ? i : i + 0.5) * dx[1]
+            yf = plo[2] + (Dir == 2 ? j : j + 0.5) * dx[2]
+            zf = plo[3] + (Dir == 3 ? k : k + 0.5) * dx[3]
             b0 = eval_b0(phys, xf, yf, zf)
         else
             b0 = (0.0, 0.0, 0.0)
         end
 
-        fdata = face_flux(phys, flx, wL, wR, dir, b0)
+        fdata = face_flux(phys, flx, wL, wR, Val(Dir), b0)
         for c in 1:NFC
             f_arr[i, j, k, c] = fdata[c]
         end
+    end
+    return nothing
+end
+
+@inline function _compute_fluxes_dir_fab!(
+        u_arr, f_arr,
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        dir::Int, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        phys::Phys, lim::Lim, flx::Flx, beta::Float64,
+        nv::Val{NV}, nfc::Val{NFC},
+    ) where {Phys, Lim, Flx, NV, NFC}
+    if dir == 1
+        return _compute_fluxes_dir_fab!(u_arr, f_arr, rx, ry, rz, Val(1), plo, dx, phys, lim, flx, beta, nv, nfc)
+    elseif dir == 2
+        return _compute_fluxes_dir_fab!(u_arr, f_arr, rx, ry, rz, Val(2), plo, dx, phys, lim, flx, beta, nv, nfc)
+    else
+        return _compute_fluxes_dir_fab!(u_arr, f_arr, rx, ry, rz, Val(3), plo, dx, phys, lim, flx, beta, nv, nfc)
+    end
+end
+
+@inline function _compute_fluxes_dir_level!(
+        solver::FluidSolver{Eq, Lim, Flx, Phys}, u_mf, f_mf,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        lim_use::LimUse, beta::Float64, nv::Val{NV}, nfc::Val{NFC}, ::Val{Dir},
+    ) where {Eq, Lim, Flx, Phys, LimUse <: AbstractLimiter, NV, NFC, Dir}
+    if !solver.grid.active_dirs[Dir]
+        AMReX.set_val!(f_mf, 0.0)
+        return nothing
+    end
+    AMReX.each_fab(f_mf) do mfi, fbx, f_arr
+        rx, ry, rz = AMReX.bounds(fbx)
+        u_arr = AMReX.array4(u_mf, mfi)
+        _compute_fluxes_dir_fab!(
+            u_arr, f_arr, rx, ry, rz, Val(Dir), plo, dx,
+            solver.phys, lim_use, solver.flux_scheme, beta, nv, nfc,
+        )
     end
     return nothing
 end
@@ -239,22 +355,11 @@ function _compute_fluxes_level_typed!(
     nv = Val(nvar(Eq))
     nfc = Val(nface_comp(solver.phys))
     beta = solver.solver_cfg.limiter_beta
+    fx_mf, fy_mf, fz_mf = solver.fluxes[lev + 1]
 
-    for dir in 1:3
-        f_mf = solver.fluxes[lev + 1][dir]
-        if !solver.grid.active_dirs[dir]
-            AMReX.set_val!(f_mf, 0.0)
-            continue
-        end
-        AMReX.each_fab(f_mf) do mfi, fbx, f_arr
-            rx, ry, rz = AMReX.bounds(fbx)
-            u_arr = AMReX.array4(u_mf, mfi)
-            _compute_fluxes_dir_fab!(
-                u_arr, f_arr, rx, ry, rz, dir, plo, dx,
-                solver.phys, lim_use, solver.flux_scheme, beta, nv, nfc,
-            )
-        end
-    end
+    _compute_fluxes_dir_level!(solver, u_mf, fx_mf, plo, dx, lim_use, beta, nv, nfc, Val(1))
+    _compute_fluxes_dir_level!(solver, u_mf, fy_mf, plo, dx, lim_use, beta, nv, nfc, Val(2))
+    _compute_fluxes_dir_level!(solver, u_mf, fz_mf, plo, dx, lim_use, beta, nv, nfc, Val(3))
     return nothing
 end
 
@@ -303,16 +408,18 @@ function _update_cells_fab!(
         fx_arr, fy_arr, fz_arr,
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        active_dirs::NTuple{3, Bool},
+        ::Val{ActiveDirs},
         dt::Float64, cfl::Float64, stage::StageInfo,
         phys::Phys, ::Val{NV}, ::Val{NF}, ::Val{NFC},
-    )::Int where {Phys, NV, NF, NFC}
-    ix = active_dirs[1] ? inv_dx[1] : 0.0
-    iy = active_dirs[2] ? inv_dx[2] : 0.0
-    iz = active_dirs[3] ? inv_dx[3] : 0.0
+    )::Int where {ActiveDirs, Phys, NV, NF, NFC}
+    ax1, ax2, ax3 = ActiveDirs
+    ix = ax1 ? inv_dx[1] : 0.0
+    iy = ax2 ? inv_dx[2] : 0.0
+    iz = ax3 ? inv_dx[3] : 0.0
     inv_dx_eff = (ix, iy, iz)
     icm = icmax(phys)
     n_bad = 0
+    z_face = zero(SVector{NFC, Float64})
 
     @inbounds for k in rz, j in ry, i in rx
         s = cs_arr[i, j, k, 1]
@@ -321,12 +428,12 @@ function _update_cells_fab!(
         u0 = _load_svec(u0_arr, i, j, k, Val(NV))
         uc = _load_svec(u_arr, i, j, k, Val(NV))
 
-        fx_lo = _load_svec(fx_arr, i, j, k, Val(NFC))
-        fx_hi = _load_svec(fx_arr, i + 1, j, k, Val(NFC))
-        fy_lo = _load_svec(fy_arr, i, j, k, Val(NFC))
-        fy_hi = _load_svec(fy_arr, i, j + 1, k, Val(NFC))
-        fz_lo = _load_svec(fz_arr, i, j, k, Val(NFC))
-        fz_hi = _load_svec(fz_arr, i, j, k + 1, Val(NFC))
+        fx_lo = ax1 ? _load_svec(fx_arr, i, j, k, Val(NFC)) : z_face
+        fx_hi = ax1 ? _load_svec(fx_arr, i + 1, j, k, Val(NFC)) : z_face
+        fy_lo = ax2 ? _load_svec(fy_arr, i, j, k, Val(NFC)) : z_face
+        fy_hi = ax2 ? _load_svec(fy_arr, i, j + 1, k, Val(NFC)) : z_face
+        fz_lo = ax3 ? _load_svec(fz_arr, i, j, k, Val(NFC)) : z_face
+        fz_hi = ax3 ? _load_svec(fz_arr, i, j, k + 1, Val(NFC)) : z_face
 
         R = SVector{NF, Float64}(
             ntuple(
@@ -339,9 +446,9 @@ function _update_cells_fab!(
         dt_cell = dt
         if !stage.is_time_accurate
             inv_dt_loc = 0.0
-            active_dirs[1] && (inv_dt_loc += max(fx_lo[icm], fx_hi[icm]) * ix)
-            active_dirs[2] && (inv_dt_loc += max(fy_lo[icm], fy_hi[icm]) * iy)
-            active_dirs[3] && (inv_dt_loc += max(fz_lo[icm], fz_hi[icm]) * iz)
+            ax1 && (inv_dt_loc += max(fx_lo[icm], fx_hi[icm]) * ix)
+            ax2 && (inv_dt_loc += max(fy_lo[icm], fy_hi[icm]) * iy)
+            ax3 && (inv_dt_loc += max(fz_lo[icm], fz_hi[icm]) * iz)
             dt_cell = inv_dt_loc > 0.0 ? (cfl / inv_dt_loc) : dt
             if stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1
                 dt_cell *= 0.5
@@ -364,7 +471,45 @@ function _update_cells_fab!(
     return n_bad
 end
 
-function update_cells_level!(solver::FluidSolver{Eq}, lev::Int, dt_stage::Float64, stage::StageInfo)::Int where {Eq}
+@inline function _update_cells_fab!(
+        u0_arr, u_arr, cs_arr,
+        fx_arr, fy_arr, fz_arr,
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        active_dirs::NTuple{3, Bool},
+        dt::Float64, cfl::Float64, stage::StageInfo,
+        phys::Phys, nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
+    )::Int where {Phys, NV, NF, NFC}
+    if active_dirs[1]
+        if active_dirs[2]
+            if active_dirs[3]
+                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, true, true)), dt, cfl, stage, phys, nv, nf, nfc)
+            else
+                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, true, false)), dt, cfl, stage, phys, nv, nf, nfc)
+            end
+        elseif active_dirs[3]
+            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, false, true)), dt, cfl, stage, phys, nv, nf, nfc)
+        else
+            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, false, false)), dt, cfl, stage, phys, nv, nf, nfc)
+        end
+    else
+        if active_dirs[2]
+            if active_dirs[3]
+                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, true, true)), dt, cfl, stage, phys, nv, nf, nfc)
+            else
+                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, true, false)), dt, cfl, stage, phys, nv, nf, nfc)
+            end
+        elseif active_dirs[3]
+            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, false, true)), dt, cfl, stage, phys, nv, nf, nfc)
+        else
+            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, false, false)), dt, cfl, stage, phys, nv, nf, nfc)
+        end
+    end
+end
+
+function _update_cells_level_typed!(
+        solver::FluidSolver{Eq}, lev::Int, dt_stage::Float64, stage::StageInfo, ::Val{ActiveDirs},
+    )::Int where {Eq, ActiveDirs}
     u0_mf = solver.state_old[lev + 1]
     u_mf = solver.state_new[lev + 1]
     cs_mf = solver.grid.cell_status[lev + 1]
@@ -375,25 +520,49 @@ function update_cells_level!(solver::FluidSolver{Eq}, lev::Int, dt_stage::Float6
     nv = Val(nvar(Eq))
     nf = Val(nflux(Eq))
     nfc = Val(nface_comp(solver.phys))
-
-    active_dirs = solver.grid.active_dirs
     cfl = solver.solver_cfg.cfl
-    n_bad = Ref(0)
+
+    solver._n_bad_acc = 0
     AMReX.each_fab(u_mf) do mfi, vbx, u_arr
         rx, ry, rz = AMReX.bounds(vbx)
-        n_bad[] += _update_cells_fab!(
+        solver._n_bad_acc += _update_cells_fab!(
             AMReX.array4(u0_mf, mfi),
             u_arr,
             AMReX.iarray4(cs_mf, mfi),
             AMReX.array4(fx_mf, mfi),
             AMReX.array4(fy_mf, mfi),
             AMReX.array4(fz_mf, mfi),
-            rx, ry, rz, plo, dx, inv_dx, active_dirs,
+            rx, ry, rz, plo, dx, inv_dx, Val(ActiveDirs),
             dt_stage, cfl, stage,
             solver.phys, nv, nf, nfc,
         )
     end
-    return n_bad[]
+    return solver._n_bad_acc
+end
+
+function update_cells_level!(solver::FluidSolver, lev::Int, dt_stage::Float64, stage::StageInfo)::Int
+    ad = solver.grid.active_dirs
+    if ad[1]
+        if ad[2]
+            return ad[3] ?
+                _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, true, true))) :
+                _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, true, false)))
+        elseif ad[3]
+            return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, false, true)))
+        else
+            return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, false, false)))
+        end
+    else
+        if ad[2]
+            return ad[3] ?
+                _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((false, true, true))) :
+                _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((false, true, false)))
+        elseif ad[3]
+            return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((false, false, true)))
+        else
+            return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((false, false, false)))
+        end
+    end
 end
 
 function update_cells!(solver::FluidSolver{Eq}, dt_stage::Float64, stage::StageInfo) where {Eq}
@@ -469,7 +638,7 @@ function compute_level_dt(solver::FluidSolver{Eq}, lev::Int)::Float64 where {Eq}
     inv_dx = AMReX.inv_cell_size(solver.grid, lev)
     active = solver.grid.active_dirs
     nv = Val(nvar(Eq))
-    max_rate_ref = Ref(0.0)
+    solver._max_rate_acc = 0.0
 
     AMReX.each_fab(u_mf) do mfi, vbx, u_arr
         rx, ry, rz = AMReX.bounds(vbx)
@@ -481,9 +650,9 @@ function compute_level_dt(solver::FluidSolver{Eq}, lev::Int)::Float64 where {Eq}
             rate = _cell_wave_rate(solver.phys, uc, plo, dx, inv_dx, active, i, j, k)
             rate > local_max && (local_max = rate)
         end
-        local_max > max_rate_ref[] && (max_rate_ref[] = local_max)
+        local_max > solver._max_rate_acc && (solver._max_rate_acc = local_max)
     end
-    max_rate = AMReX.parallel_reduce_max_real(max_rate_ref[])
+    max_rate = AMReX.parallel_reduce_max_real(solver._max_rate_acc)
     return max_rate > 0.0 ? (solver.solver_cfg.cfl / max_rate) : 1.0e30
 end
 

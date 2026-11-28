@@ -176,35 +176,49 @@ Analytic dipole magnetic field `B0(r) = (3 (m·r̂) r̂ - m) / r^3`.
     )
 end
 
-@inline function cons_to_prim(phys::MhdPhysics{Eq, NV}, u::SVector{NV, Float64})::SVector{NV, Float64} where {Eq, NV}
-    inv_rho = 1.0 / u[iRho(Eq)]
-    w = MVector{NV, Float64}(u)
-    w[iRhoUx(Eq)] = u[iRhoUx(Eq)] * inv_rho
-    w[iRhoUy(Eq)] = u[iRhoUy(Eq)] * inv_rho
-    w[iRhoUz(Eq)] = u[iRhoUz(Eq)] * inv_rho
-    return SVector{NV, Float64}(w)
+@inline function cons_to_prim(::MhdPhysics{MhdEq, 8}, u::SVector{8, Float64})::SVector{8, Float64}
+    inv_rho = 1.0 / u[1]
+    return SVector{8, Float64}(
+        u[1], u[2] * inv_rho, u[3] * inv_rho, u[4] * inv_rho,
+        u[5], u[6], u[7], u[8],
+    )
 end
 
-@inline function prim_to_cons_state(phys::MhdPhysics{Eq, NV}, w::SVector{NV, Float64})::SVector{NV, Float64} where {Eq, NV}
+@inline function cons_to_prim(::MhdPhysics{Eq, NV}, u::SVector{NV, Float64})::SVector{NV, Float64} where {Eq, NV}
+    inv_rho = 1.0 / u[iRho(Eq)]
+    w = Base.setindex(u, u[iRhoUx(Eq)] * inv_rho, iRhoUx(Eq))
+    w = Base.setindex(w, u[iRhoUy(Eq)] * inv_rho, iRhoUy(Eq))
+    w = Base.setindex(w, u[iRhoUz(Eq)] * inv_rho, iRhoUz(Eq))
+    return w
+end
+
+@inline function prim_to_cons_state(::MhdPhysics{MhdEq, 8}, w::SVector{8, Float64})::SVector{8, Float64}
+    rho = w[1]
+    return SVector{8, Float64}(
+        rho, rho * w[2], rho * w[3], rho * w[4],
+        w[5], w[6], w[7], w[8],
+    )
+end
+
+@inline function prim_to_cons_state(::MhdPhysics{Eq, NV}, w::SVector{NV, Float64})::SVector{NV, Float64} where {Eq, NV}
     rho = w[iRho(Eq)]
-    u = MVector{NV, Float64}(w)
-    u[iRhoUx(Eq)] = rho * w[iRhoUx(Eq)]
-    u[iRhoUy(Eq)] = rho * w[iRhoUy(Eq)]
-    u[iRhoUz(Eq)] = rho * w[iRhoUz(Eq)]
-    return SVector{NV, Float64}(u)
+    u = Base.setindex(w, rho * w[iRhoUx(Eq)], iRhoUx(Eq))
+    u = Base.setindex(u, rho * w[iRhoUy(Eq)], iRhoUy(Eq))
+    u = Base.setindex(u, rho * w[iRhoUz(Eq)], iRhoUz(Eq))
+    return u
 end
 
 @inline function fast_speed(
         phys::MhdPhysics{Eq, NV}, w::SVector{NV, Float64},
-        dir::Int, b0::NTuple{3, Float64}, dB1dB1::Float64 = 0.0,
-    )::Float64 where {Eq, NV}
+        ::Val{Dir}, b0::NTuple{3, Float64}, dB1dB1::Float64 = 0.0,
+    )::Float64 where {Eq, NV, Dir}
     inv_rho = 1.0 / w[iRho(Eq)]
     p = w[iP(Eq)]
     fbx = w[iBx(Eq)] + b0[1]
     fby = w[iBy(Eq)] + b0[2]
     fbz = w[iBz(Eq)] + b0[3]
     full_b2 = fbx * fbx + fby * fby + fbz * fbz
-    full_bn = dir == 1 ? fbx : (dir == 2 ? fby : fbz)
+    full_bn = Dir == 1 ? fbx : (Dir == 2 ? fby : fbz)
 
     alfven2 = inv_rho * (full_b2 + dB1dB1)
     alfven2_n = inv_rho * full_bn * full_bn
@@ -237,10 +251,60 @@ end
     return c_fast
 end
 
+@inline function fast_speed(
+        phys::MhdPhysics{Eq, NV}, w::SVector{NV, Float64},
+        dir::Int, b0::NTuple{3, Float64}, dB1dB1::Float64 = 0.0,
+    )::Float64 where {Eq, NV}
+    return dir == 1 ? fast_speed(phys, w, Val(1), b0, dB1dB1) :
+           dir == 2 ? fast_speed(phys, w, Val(2), b0, dB1dB1) :
+                      fast_speed(phys, w, Val(3), b0, dB1dB1)
+end
+
+@inline function physical_flux(
+        phys::MhdPhysics{MhdEq, 8}, w::SVector{8, Float64},
+        ::Val{Dir}, b0::NTuple{3, Float64},
+    ) where {Dir}
+    rho = w[1]; ux = w[2]; uy = w[3]; uz = w[4]
+    bx = w[5]; by = w[6]; bz = w[7]; p = w[8]
+
+    fbx = bx + b0[1]; fby = by + b0[2]; fbz = bz + b0[3]
+    un = Dir == 1 ? ux : (Dir == 2 ? uy : uz)
+    bn = Dir == 1 ? bx : (Dir == 2 ? by : bz)
+    b0n = b0[Dir]
+    full_bn = bn + b0n
+
+    f_bx = un * fbx - ux * full_bn
+    f_by = un * fby - uy * full_bn
+    f_bz = un * fbz - uz * full_bn
+
+    b2 = bx * bx + by * by + bz * bz
+    b0b1 = b0[1] * bx + b0[2] * by + b0[3] * bz
+    p_mag_tot = 0.5 * b2 + b0b1 + p
+
+    mx = rho * ux; my = rho * uy; mz = rho * uz
+    f_mx = un * mx + (Dir == 1 ? p_mag_tot : 0.0) - bn * fbx - b0n * bx
+    f_my = un * my + (Dir == 2 ? p_mag_tot : 0.0) - bn * fby - b0n * by
+    f_mz = un * mz + (Dir == 3 ? p_mag_tot : 0.0) - bn * fbz - b0n * bz
+
+    u2 = ux * ux + uy * uy + uz * uz
+    e_kin_int = phys.inv_gamma_m1 * p + 0.5 * rho * u2
+    f_energy = un * (e_kin_int + p) + f_bx * bx + f_by * by + f_bz * bz
+    u_energy = e_kin_int + 0.5 * b2
+
+    if phys.use_boris_simple
+        full_b2 = fbx * fbx + fby * fby + fbz * fbz
+        g2 = 1.0 + (full_b2 / rho) * phys.inv_clight2
+        mx *= g2; my *= g2; mz *= g2
+    end
+
+    return SVector{9, Float64}(rho * un, f_mx, f_my, f_mz, f_bx, f_by, f_bz, un * p, f_energy),
+           SVector{9, Float64}(rho, mx, my, mz, bx, by, bz, p, u_energy)
+end
+
 @inline function physical_flux(
         phys::MhdPhysics{Eq, NV}, w::SVector{NV, Float64},
-        dir::Int, b0::NTuple{3, Float64},
-    ) where {Eq, NV}
+        ::Val{Dir}, b0::NTuple{3, Float64},
+    ) where {Eq, NV, Dir}
     NF = nflux(Eq)
     F = MVector{NF, Float64}(undef)
     U = MVector{NF, Float64}(undef)
@@ -248,9 +312,9 @@ end
         U[n] = w[n]
     end
 
-    nx = dir == 1 ? 1.0 : 0.0
-    ny = dir == 2 ? 1.0 : 0.0
-    nz = dir == 3 ? 1.0 : 0.0
+    nx = Dir == 1 ? 1.0 : 0.0
+    ny = Dir == 2 ? 1.0 : 0.0
+    nz = Dir == 3 ? 1.0 : 0.0
 
     rho = w[iRho(Eq)]
     ux = w[iRhoUx(Eq)]
@@ -265,9 +329,9 @@ end
     fby = by + b0[2]
     fbz = bz + b0[3]
 
-    un = dir == 1 ? ux : (dir == 2 ? uy : uz)
-    bn = dir == 1 ? bx : (dir == 2 ? by : bz)
-    b0n = b0[dir]
+    un = Dir == 1 ? ux : (Dir == 2 ? uy : uz)
+    bn = Dir == 1 ? bx : (Dir == 2 ? by : bz)
+    b0n = b0[Dir]
     full_bn = bn + b0n
 
     F[iRho(Eq)] = rho * un
@@ -361,6 +425,15 @@ end
     return SVector{NF, Float64}(F), SVector{NF, Float64}(U)
 end
 
+@inline function physical_flux(
+        phys::MhdPhysics{Eq, NV}, w::SVector{NV, Float64},
+        dir::Int, b0::NTuple{3, Float64},
+    ) where {Eq, NV}
+    return dir == 1 ? physical_flux(phys, w, Val(1), b0) :
+           dir == 2 ? physical_flux(phys, w, Val(2), b0) :
+                      physical_flux(phys, w, Val(3), b0)
+end
+
 @inline function _hlld_star_side(
         ds_rho::Float64, ds::Float64, s_minus_un::Float64, un::Float64, un_s::Float64,
         ut1::Float64, ut2::Float64, bt1::Float64, bt2::Float64,
@@ -399,12 +472,12 @@ end
 @inline function hlld_star_flux(
         phys::MhdPhysics{Eq, NV},
         wL::SVector{NV, Float64}, wR::SVector{NV, Float64},
-        dir::Int, b0::NTuple{3, Float64}, sL::Float64, sR::Float64,
-    ) where {Eq, NV}
+        ::Val{Dir}, b0::NTuple{3, Float64}, sL::Float64, sR::Float64,
+    ) where {Eq, NV, Dir}
     NF = nflux(Eq)
-    in_ = dir
-    it1 = mod1(dir + 1, 3)
-    it2 = mod1(dir + 2, 3)
+    in_ = Dir
+    it1 = mod1(Dir + 1, 3)
+    it2 = mod1(Dir + 2, 3)
 
     rhoL = wL[iRho(Eq)]; pL = wL[iP(Eq)]
     rhoR = wR[iRho(Eq)]; pR = wR[iP(Eq)]
@@ -505,6 +578,16 @@ end
     return SVector{NF, Float64}(flux), un
 end
 
+@inline function hlld_star_flux(
+        phys::MhdPhysics{Eq, NV},
+        wL::SVector{NV, Float64}, wR::SVector{NV, Float64},
+        dir::Int, b0::NTuple{3, Float64}, sL::Float64, sR::Float64,
+    ) where {Eq, NV}
+    return dir == 1 ? hlld_star_flux(phys, wL, wR, Val(1), b0, sL, sR) :
+           dir == 2 ? hlld_star_flux(phys, wL, wR, Val(2), b0, sL, sR) :
+                      hlld_star_flux(phys, wL, wR, Val(3), b0, sL, sR)
+end
+
 """
     face_flux(phys::MhdPhysics{Eq}, scheme, wL, wR, dir, b0) -> SVector{NFace, Float64}
 
@@ -514,24 +597,20 @@ Matches `MhdPhysics::face_flux` in C++ LingXiaoFluid.
 @inline function face_flux(
         phys::MhdPhysics{Eq, NV}, scheme::Flx,
         wLeft::SVector{NV, Float64}, wRight::SVector{NV, Float64},
-        dir::Int, b0::NTuple{3, Float64},
-    ) where {Eq, NV, Flx <: AbstractFluxScheme}
+        ::Val{Dir}, b0::NTuple{3, Float64},
+    ) where {Eq, NV, Flx <: AbstractFluxScheme, Dir}
     NF = nflux(Eq)
     NFC = NF + 10
-    ibn_idx = iBx(Eq) + dir - 1
-    iun_idx = iRhoUx(Eq) + dir - 1
+    ibn_idx = iBx(Eq) + Dir - 1
+    iun_idx = iRhoUx(Eq) + Dir - 1
 
     bn_avg = 0.5 * (wLeft[ibn_idx] + wRight[ibn_idx])
     dbn = 0.5 * (wRight[ibn_idx] - wLeft[ibn_idx])
 
     use_linde_fix = (use_hyp(Eq) && phys.use_hyp) || !(Flx === RusanovFlux)
     if use_linde_fix
-        wL_m = MVector{NV, Float64}(wLeft)
-        wR_m = MVector{NV, Float64}(wRight)
-        wL_m[ibn_idx] += dbn
-        wR_m[ibn_idx] -= dbn
-        wL = SVector{NV, Float64}(wL_m)
-        wR = SVector{NV, Float64}(wR_m)
+        wL = Base.setindex(wLeft, wLeft[ibn_idx] + dbn, ibn_idx)
+        wR = Base.setindex(wRight, wRight[ibn_idx] - dbn, ibn_idx)
         diff_e = 0.5 * (wR[ibn_idx] + wL[ibn_idx]) * dbn
     else
         wL = wLeft
@@ -539,34 +618,39 @@ Matches `MhdPhysics::face_flux` in C++ LingXiaoFluid.
         diff_e = 0.0
     end
 
-    wHat = 0.5 * (wL + wR)
-    fL, uL = physical_flux(phys, wL, dir, b0)
-    fR, uR = physical_flux(phys, wR, dir, b0)
-
     unL = wL[iun_idx]
     unR = wR[iun_idx]
 
     if Flx === RusanovFlux
+        wHat = 0.5 * (wL + wR)
+        fL, uL = physical_flux(phys, wL, Val(Dir), b0)
+        fR, uR = physical_flux(phys, wR, Val(Dir), b0)
         unHat = wHat[iun_idx]
-        fastHat = fast_speed(phys, wHat, dir, b0)
+        fastHat = fast_speed(phys, wHat, Val(Dir), b0)
         cmax = abs(unHat) + fastHat
         flx = 0.5 * (fL + fR - cmax * (uR - uL))
         face_un = 0.5 * (unL + unR)
     elseif Flx === LindeFlux
+        wHat = 0.5 * (wL + wR)
+        fL, uL = physical_flux(phys, wL, Val(Dir), b0)
+        fR, uR = physical_flux(phys, wR, Val(Dir), b0)
         unHat = wHat[iun_idx]
-        fastHat = fast_speed(phys, wHat, dir, b0)
+        fastHat = fast_speed(phys, wHat, Val(Dir), b0)
         cmax = abs(unHat) + fastHat
-        fastL = fast_speed(phys, wL, dir, b0)
-        fastR = fast_speed(phys, wR, dir, b0)
+        fastL = fast_speed(phys, wL, Val(Dir), b0)
+        fastR = fast_speed(phys, wR, Val(Dir), b0)
         cLeft = min(0.0, unL - fastL, unHat - fastHat)
         cRight = max(0.0, unR + fastR, unHat + fastHat)
         flx, face_un, _ = hll_combine(cLeft, cRight, fL, fR, uL, uR, unL, unR)
     elseif Flx === SokolovFlux
+        wHat = 0.5 * (wL + wR)
+        fL, uL = physical_flux(phys, wL, Val(Dir), b0)
+        fR, uR = physical_flux(phys, wR, Val(Dir), b0)
         dBx = wR[iBx(Eq)] - wL[iBx(Eq)]
         dBy = wR[iBy(Eq)] - wL[iBy(Eq)]
         dBz = wR[iBz(Eq)] - wL[iBz(Eq)]
         dB1dB1 = 0.25 * (dBx * dBx + dBy * dBy + dBz * dBz)
-        fast = fast_speed(phys, wHat, dir, b0, dB1dB1)
+        fast = fast_speed(phys, wHat, Val(Dir), b0, dB1dB1)
         cLeftAw = min(unL, unR) - fast
         cRightAw = max(unL, unR) + fast
         cmax = max(cRightAw, -cLeftAw)
@@ -574,35 +658,47 @@ Matches `MhdPhysics::face_flux` in C++ LingXiaoFluid.
         cRight = max(0.0, cRightAw)
         flx, face_un, _ = hll_combine(cLeft, cRight, fL, fR, uL, uR, unL, unR)
     else # HlldFlux
-        fastL = fast_speed(phys, wL, dir, b0)
-        fastR = fast_speed(phys, wR, dir, b0)
+        fastL = fast_speed(phys, wL, Val(Dir), b0)
+        fastR = fast_speed(phys, wR, Val(Dir), b0)
         sL = min(unL - fastL, unR - fastR)
         sR = max(unL + fastL, unR + fastR)
         cmax = max(sR, -sL)
         if sL >= 0.0
-            flx = fL
+            flx, _ = physical_flux(phys, wL, Val(Dir), b0)
             face_un = unL
         elseif sR <= 0.0
-            flx = fR
+            flx, _ = physical_flux(phys, wR, Val(Dir), b0)
             face_un = unR
         else
-            flx, face_un = hlld_star_flux(phys, wL, wR, dir, b0, sL, sR)
+            flx, face_un = hlld_star_flux(phys, wL, wR, Val(Dir), b0, sL, sR)
         end
     end
 
     cmax_dt = cmax
     if use_linde_fix
-        flx_m = MVector{NF, Float64}(flx)
         if use_hyp(Eq) && phys.use_hyp
             cmax = max(cmax, phys.speed_hyp)
             cmax_dt = max(cmax_dt, phys.speed_hyp)
-            flx_m[iHyp(Eq)] = 0.5 * (fL[iHyp(Eq)] + fR[iHyp(Eq)] - cmax * (wR[iHyp(Eq)] - wL[iHyp(Eq)]))
+            fL_hyp = phys.speed_hyp * wL[ibn_idx]
+            fR_hyp = phys.speed_hyp * wR[ibn_idx]
+            flx = Base.setindex(flx, 0.5 * (fL_hyp + fR_hyp - cmax * (wR[iHyp(Eq)] - wL[iHyp(Eq)])), iHyp(Eq))
         end
-        flx_m[ibn_idx] -= cmax * dbn
-        flx_m[iEnergy(Eq)] -= cmax * diff_e
-        flx = SVector{NF, Float64}(flx_m)
+        flx = Base.setindex(flx, flx[ibn_idx] - cmax * dbn, ibn_idx)
+        flx = Base.setindex(flx, flx[iEnergy(Eq)] - cmax * diff_e, iEnergy(Eq))
     elseif use_hyp(Eq) && phys.use_hyp
         cmax_dt = max(cmax_dt, phys.speed_hyp)
+    end
+
+    uavg_x = 0.5 * (wLeft[iRhoUx(Eq)] + wRight[iRhoUx(Eq)])
+    uavg_y = 0.5 * (wLeft[iRhoUy(Eq)] + wRight[iRhoUy(Eq)])
+    uavg_z = 0.5 * (wLeft[iRhoUz(Eq)] + wRight[iRhoUz(Eq)])
+
+    if Eq === MhdEq
+        return SVector{19, Float64}(
+            flx[1], flx[2], flx[3], flx[4], flx[5], flx[6], flx[7], flx[8], flx[9],
+            cmax_dt, bn_avg, face_un, dbn, b0[1], b0[2], b0[3],
+            uavg_x, uavg_y, uavg_z,
+        )
     end
 
     out = MVector{NFC, Float64}(undef)
@@ -616,10 +712,20 @@ Matches `MhdPhysics::face_flux` in C++ LingXiaoFluid.
     out[NF + 5] = b0[1]
     out[NF + 6] = b0[2]
     out[NF + 7] = b0[3]
-    out[NF + 8] = 0.5 * (wLeft[iRhoUx(Eq)] + wRight[iRhoUx(Eq)])
-    out[NF + 9] = 0.5 * (wLeft[iRhoUy(Eq)] + wRight[iRhoUy(Eq)])
-    out[NF + 10] = 0.5 * (wLeft[iRhoUz(Eq)] + wRight[iRhoUz(Eq)])
+    out[NF + 8] = uavg_x
+    out[NF + 9] = uavg_y
+    out[NF + 10] = uavg_z
     return SVector{NFC, Float64}(out)
+end
+
+@inline function face_flux(
+        phys::MhdPhysics{Eq, NV}, scheme::Flx,
+        wLeft::SVector{NV, Float64}, wRight::SVector{NV, Float64},
+        dir::Int, b0::NTuple{3, Float64},
+    ) where {Eq, NV, Flx <: AbstractFluxScheme}
+    return dir == 1 ? face_flux(phys, scheme, wLeft, wRight, Val(1), b0) :
+           dir == 2 ? face_flux(phys, scheme, wLeft, wRight, Val(2), b0) :
+                      face_flux(phys, scheme, wLeft, wRight, Val(3), b0)
 end
 
 @inline function _state_to_conservative(
@@ -779,7 +885,8 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
     end
 
     add_old = add_to_old_state(stage)
-    old_c = _state_to_conservative(phys, u0, is_conserv)
+    need_old = add_old || stage.i_stage > 1
+    old_c = need_old ? _state_to_conservative(phys, u0, is_conserv) : u0
     base_c = add_old ? old_c : _state_to_conservative(phys, u, is_conserv)
 
     unew = MVector{NV, Float64}(undef)

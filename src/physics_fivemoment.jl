@@ -175,6 +175,90 @@ end
     return SVector{NFC, Float64}(out)
 end
 
+"""
+    _solve_lorentz_e_system(bx, by, bz, q_over_m, rho_f, rhs_mx, rhs_my, rhs_mz, rhs_ex, rhs_ey, rhs_ez, bdt, c_light2)
+
+Exact analytical block-Schur-complement solver for the `(3NF + 3) × (3NF + 3)` point-implicit
+Lorentz + displacement-current linear system (zero allocation, O(NF) work).
+"""
+@inline function _solve_lorentz_e_system(
+        bx::Float64, by::Float64, bz::Float64,
+        q_over_m::SVector{NF, Float64},
+        rho_f::SVector{NF, Float64},
+        rhs_mx::SVector{NF, Float64}, rhs_my::SVector{NF, Float64}, rhs_mz::SVector{NF, Float64},
+        rhs_ex::Float64, rhs_ey::Float64, rhs_ez::Float64,
+        bdt::Float64, c_light2::Float64,
+    ) where {NF}
+    b2 = bx * bx + by * by + bz * bz
+    alpha = 1.0
+    gamma = 0.0
+    delta = 0.0
+    yx = rhs_ex
+    yy = rhs_ey
+    yz = rhs_ez
+
+    lx = MVector{NF, Float64}(undef)
+    ly = MVector{NF, Float64}(undef)
+    lz = MVector{NF, Float64}(undef)
+
+    @inbounds for f in 1:NF
+        qm = q_over_m[f]
+        a = bdt * qm
+        a2 = a * a
+        d = 1.0 / (1.0 + a2 * b2)
+        ae = a * rho_f[f]
+        aj = bdt * c_light2 * qm
+        w = aj * ae * d
+        alpha += w
+        gamma += w * a
+        delta += w * a2
+
+        rx = rhs_mx[f]
+        ry = rhs_my[f]
+        rz = rhs_mz[f]
+        rdotb = rx * bx + ry * by + rz * bz
+        vx = d * (rx + a * (ry * bz - rz * by) + a2 * rdotb * bx)
+        vy = d * (ry + a * (rz * bx - rx * bz) + a2 * rdotb * by)
+        vz = d * (rz + a * (rx * by - ry * bx) + a2 * rdotb * bz)
+        lx[f] = vx
+        ly[f] = vy
+        lz[f] = vz
+
+        yx -= aj * vx
+        yy -= aj * vy
+        yz -= aj * vz
+    end
+
+    ydotb = yx * bx + yy * by + yz * bz
+    edotb = ydotb / (alpha + delta * b2)
+    inv_den = 1.0 / (alpha * alpha + gamma * gamma * b2)
+    c_b = (gamma * gamma - alpha * delta) * edotb
+    yxb_x = yy * bz - yz * by
+    yxb_y = yz * bx - yx * bz
+    yxb_z = yx * by - yy * bx
+
+    dex = (alpha * yx - gamma * yxb_x + c_b * bx) * inv_den
+    dey = (alpha * yy - gamma * yxb_y + c_b * by) * inv_den
+    dez = (alpha * yz - gamma * yxb_z + c_b * bz) * inv_den
+
+    exb_x = dey * bz - dez * by
+    exb_y = dez * bx - dex * bz
+    exb_z = dex * by - dey * bx
+
+    dmx = MVector{NF, Float64}(undef)
+    dmy = MVector{NF, Float64}(undef)
+    dmz = MVector{NF, Float64}(undef)
+    @inbounds for f in 1:NF
+        a = bdt * q_over_m[f]
+        a2 = a * a
+        ae_d = (a * rho_f[f]) / (1.0 + a2 * b2)
+        dmx[f] = lx[f] + ae_d * (dex + a * exb_x + a2 * edotb * bx)
+        dmy[f] = ly[f] + ae_d * (dey + a * exb_y + a2 * edotb * by)
+        dmz[f] = lz[f] + ae_d * (dez + a * exb_z + a2 * edotb * bz)
+    end
+    return SVector{NF, Float64}(dmx), SVector{NF, Float64}(dmy), SVector{NF, Float64}(dmz), (dex, dey, dez)
+end
+
 @inline function update_cell(
         phys::FiveMomentPhysics{NF, NV},
         u0::SVector{NV, Float64}, u::SVector{NV, Float64}, R::SVector{NFLX, Float64},
@@ -202,57 +286,37 @@ end
     # 2. Exact point-implicit update for coupled (M_1..M_NF, E) linear system:
     #    dM_f/dt = (q/m)_f * (rho_f E + M_f × B)
     #    dE/dt   = -c^2 * sum_f (q/m)_f M_f
-    # Solved via (3*NF + 3) × (3*NF + 3) SMatrix linear solve (stack-allocated, zero alloc!)
+    # Solved analytically via exact block-Schur complement (zero allocation, O(NF))
     bx = u[iBx(Eq)]; by = u[iBy(Eq)]; bz = u[iBz(Eq)]
-    Nsys = 3 * NF + 3
-    A = MMatrix{Nsys, Nsys, Float64}(I)
-    rhs = MVector{Nsys, Float64}(undef)
     bdt = phys.beta_point_impl * dt
-    ie_off = 3 * NF
-
-    # Fill RHS with explicit-updated momenta and E
+    rho_v = MVector{NF, Float64}(undef)
+    rhs_mx = MVector{NF, Float64}(undef)
+    rhs_my = MVector{NF, Float64}(undef)
+    rhs_mz = MVector{NF, Float64}(undef)
     @inbounds for f in 1:NF
-        off = 3 * (f - 1)
-        rhs[off + 1] = unew[iFluidMx(Eq, f)]
-        rhs[off + 2] = unew[iFluidMy(Eq, f)]
-        rhs[off + 3] = unew[iFluidMz(Eq, f)]
-        qm = phys.q_over_m[f]
-        rho_f = max(phys.rho_min, unew[iFluidRho(Eq, f)])
-        # -bdt * qm * (M_f × B)
-        # (M × B)_x = My*Bz - Mz*By, etc.
-        a = bdt * qm
-        A[off + 1, off + 2] -= a * bz; A[off + 1, off + 3] += a * by
-        A[off + 2, off + 1] += a * bz; A[off + 2, off + 3] -= a * bx
-        A[off + 3, off + 1] -= a * by; A[off + 3, off + 2] += a * bx
-        # -bdt * qm * rho_f * E
-        ae = bdt * qm * rho_f
-        A[off + 1, ie_off + 1] -= ae
-        A[off + 2, ie_off + 2] -= ae
-        A[off + 3, ie_off + 3] -= ae
-        # +bdt * c^2 * qm * M_f in E equation
-        aj = bdt * phys.c_light2 * qm
-        A[ie_off + 1, off + 1] += aj
-        A[ie_off + 2, off + 2] += aj
-        A[ie_off + 3, off + 3] += aj
+        rho_v[f] = max(phys.rho_min, unew[iFluidRho(Eq, f)])
+        rhs_mx[f] = unew[iFluidMx(Eq, f)]
+        rhs_my[f] = unew[iFluidMy(Eq, f)]
+        rhs_mz[f] = unew[iFluidMz(Eq, f)]
     end
-    rhs[ie_off + 1] = unew[iEx(Eq)]
-    rhs[ie_off + 2] = unew[iEy(Eq)]
-    rhs[ie_off + 3] = unew[iEz(Eq)]
 
-    sol = SMatrix{Nsys, Nsys, Float64}(A) \ SVector{Nsys, Float64}(rhs)
+    sol_mx, sol_my, sol_mz, (ex_n, ey_n, ez_n) = _solve_lorentz_e_system(
+        bx, by, bz, phys.q_over_m, SVector{NF, Float64}(rho_v),
+        SVector{NF, Float64}(rhs_mx), SVector{NF, Float64}(rhs_my), SVector{NF, Float64}(rhs_mz),
+        unew[iEx(Eq)], unew[iEy(Eq)], unew[iEz(Eq)],
+        bdt, phys.c_light2,
+    )
 
     # Write back solved momenta & E, and update pressures from conservative energies + work q/m M·E
-    ex_n = sol[ie_off + 1]; ey_n = sol[ie_off + 2]; ez_n = sol[ie_off + 3]
     unew[iEx(Eq)] = ex_n; unew[iEy(Eq)] = ey_n; unew[iEz(Eq)] = ez_n
 
     @inbounds for f in 1:NF
         ir = iFluidRho(Eq, f); imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f); ip = iFluidP(Eq, f)
-        off = 3 * (f - 1)
         rho_n = unew[ir]
         if !(rho_n > 0.0)
             is_bad = true; rho_n = phys.rho_min; unew[ir] = rho_n
         end
-        mx_n = sol[off + 1]; my_n = sol[off + 2]; mz_n = sol[off + 3]
+        mx_n = sol_mx[f]; my_n = sol_my[f]; mz_n = sol_mz[f]
         unew[imx] = mx_n; unew[imy] = my_n; unew[imz] = mz_n
 
         work = phys.q_over_m[f] * (mx_n * ex_n + my_n * ey_n + mz_n * ez_n)

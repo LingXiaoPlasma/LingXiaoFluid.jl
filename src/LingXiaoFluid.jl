@@ -12,7 +12,7 @@ using AMReX: AMReX, MPIDistVector, ScratchMultiFabPool, build_amrcore, cache_lev
     write_plotfile
 import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_face_mf
 using Krylov: Krylov
-using LinearAlgebra: I, norm
+using LinearAlgebra: norm
 using LinearOperators: LinearOperator
 using LingXiaoBase: AbstractAMReXGrid, AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
     AbstractPlasmaUnits, AbstractTimedObject, AbstractUnitSystem, Bit, BoxShape, LingXiaoBase,
@@ -25,7 +25,7 @@ using LingXiaoIO: LingXiaoIO
 using PlasmaPopulations: C_SI, E_SI, KB_SI, ME_SI, MP_SI, MU0_SI
 using PrecompileTools: @setup_workload, @compile_workload
 using Printf: @printf
-using StaticArrays: MMatrix, MVector, SMatrix, SVector
+using StaticArrays: MVector, SMatrix, SVector
 using TimerOutputs: TimerOutput, @timeit, get_timer, print_timer, reset_timer!
 import Unitful
 
@@ -151,11 +151,11 @@ export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
             for flx in (RusanovFlux(), HlldFlux())
                 for lim_w in (MinmodLimiter(), McLimiter(), Mc3Limiter())
                     _compute_fluxes_dir_fab!(
-                        u_v, fx_v, 1:3, 1:2, 0:0, 1, plo, dx, phys, lim_w, flx, 1.2,
+                        u_v, fx_v, 1:3, 1:2, 0:0, Val(1), plo, dx, phys, lim_w, flx, 1.2,
                         Val(nv_mhd), Val(nfc_mhd),
                     )
                     _compute_fluxes_dir_fab!(
-                        u_v, fy_v, 1:2, 1:3, 0:0, 2, plo, dx, phys, lim_w, flx, 1.2,
+                        u_v, fy_v, 1:2, 1:3, 0:0, Val(2), plo, dx, phys, lim_w, flx, 1.2,
                         Val(nv_mhd), Val(nfc_mhd),
                     )
                 end

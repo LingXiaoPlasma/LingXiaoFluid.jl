@@ -12,9 +12,13 @@ function sample_point(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}) where {E
 end
 
 function _sample_point_interior(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}) where {Eq}
-    nv = nvar(Eq)
-    out = zeros(Float64, nv)
-    found = 0.0
+    return _sample_point_interior_typed(solver, xyz, Val(nvar(Eq)))
+end
+
+function _sample_point_interior_typed(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}, ::Val{NV})::SVector{NV, Float64} where {Eq, NV}
+    out = solver._sample_buf
+    fill!(out, 0.0)
+    found_ref = Ref(false)
     active = solver.grid.active_dirs
 
     # Search finest-to-coarsest so fine AMR level takes precedence
@@ -27,17 +31,23 @@ function _sample_point_interior(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}
         ry_rel = active[2] ? (xyz[2] - plo[2]) / dx[2] : 0.0
         rz_rel = active[3] ? (xyz[3] - plo[3]) / dx[3] : 0.0
 
-        ic = active[1] ? floor(Int, rx_rel) : 0
-        jc = active[2] ? floor(Int, ry_rel) : 0
-        kc = active[3] ? floor(Int, rz_rel) : 0
-        if active[1] && xyz[1] == phi[1]
-            ic = min(ic, round(Int, (phi[1] - plo[1]) / dx[1]) - 1)
+        ic = if active[1]
+            c = floor(Int, rx_rel)
+            xyz[1] == phi[1] ? min(c, round(Int, (phi[1] - plo[1]) / dx[1]) - 1) : c
+        else
+            0
         end
-        if active[2] && xyz[2] == phi[2]
-            jc = min(jc, round(Int, (phi[2] - plo[2]) / dx[2]) - 1)
+        jc = if active[2]
+            c = floor(Int, ry_rel)
+            xyz[2] == phi[2] ? min(c, round(Int, (phi[2] - plo[2]) / dx[2]) - 1) : c
+        else
+            0
         end
-        if active[3] && xyz[3] == phi[3]
-            kc = min(kc, round(Int, (phi[3] - plo[3]) / dx[3]) - 1)
+        kc = if active[3]
+            c = floor(Int, rz_rel)
+            xyz[3] == phi[3] ? min(c, round(Int, (phi[3] - plo[3]) / dx[3]) - 1) : c
+        else
+            0
         end
 
         fi = active[1] ? (rx_rel - 0.5) : 0.0
@@ -45,19 +55,18 @@ function _sample_point_interior(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}
         fk = active[3] ? (rz_rel - 0.5) : 0.0
         i0 = floor(Int, fi); j0 = floor(Int, fj); k0 = floor(Int, fk)
         wx = fi - i0; wy = fj - j0; wz = fk - k0
+        i1 = active[1] ? (i0 + 1) : i0
+        j1 = active[2] ? (j0 + 1) : j0
+        k1 = active[3] ? (k0 + 1) : k0
 
+        found_ref[] = false
         u_mf = solver.state_new[lev + 1]
-        mfi = AMReX.JlMFIter(u_mf, false)
-        try
-            while AMReX.is_valid(mfi)
-                vbx = AMReX.valid_box(mfi)
+        let ic = ic, jc = jc, kc = kc, i0 = i0, j0 = j0, k0 = k0, i1 = i1, j1 = j1, k1 = k1, wx = wx, wy = wy, wz = wz
+            AMReX.each_fab(u_mf) do _, vbx, arr
+                found_ref[] && return
                 rx, ry, rz = AMReX.bounds(vbx)
                 if ic in rx && jc in ry && kc in rz
-                    arr = AMReX.array4(u_mf, mfi)
-                    i1 = active[1] ? (i0 + 1) : i0
-                    j1 = active[2] ? (j0 + 1) : j0
-                    k1 = active[3] ? (k0 + 1) : k0
-                    @inbounds for n in 1:nv
+                    @inbounds for n in 1:NV
                         c00 = (1 - wx) * arr[i0, j0, k0, n] + wx * arr[i1, j0, k0, n]
                         c10 = (1 - wx) * arr[i0, j1, k0, n] + wx * arr[i1, j1, k0, n]
                         c01 = (1 - wx) * arr[i0, j0, k1, n] + wx * arr[i1, j0, k1, n]
@@ -66,23 +75,57 @@ function _sample_point_interior(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}
                         c1 = (1 - wy) * c01 + wy * c11
                         out[n] = (1 - wz) * c0 + wz * c1
                     end
-                    found = 1.0
-                    break
+                    found_ref[] = true
                 end
-                AMReX.next!(mfi)
             end
-        finally
-            AMReX.close!(mfi)
         end
+        found = found_ref[] ? 1.0 : 0.0
         any_found = AMReX.parallel_reduce_sum_real(found)
         if any_found > 0.0
-            for n in 1:nv
-                out[n] = AMReX.parallel_reduce_sum_real(out[n]) / any_found
+            inv_found = 1.0 / any_found
+            @inbounds for n in 1:NV
+                out[n] = AMReX.parallel_reduce_sum_real(out[n]) * inv_found
             end
-            return SVector{nv, Float64}(out)
+            return SVector{NV, Float64}(ntuple(n -> @inbounds(out[n]), Val(NV)))
         end
     end
-    return SVector{nv, Float64}(out)
+    return zero(SVector{NV, Float64})
+end
+
+function _ground_mag_fab(
+        u_arr, cs_arr, rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        active::NTuple{3, Bool}, station_xyz::NTuple{3, Float64}, rmin2::Float64,
+        inv4pi_dV::Float64, ::Type{Eq},
+    )::NTuple{3, Float64} where {Eq}
+    dbx = 0.0; dby = 0.0; dbz = 0.0
+    @inbounds for k in rz, j in ry, i in rx
+        Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
+        xc, yc, zc = cell_center(plo, dx, i, j, k)
+        (xc * xc + yc * yc + zc * zc < rmin2) && continue
+        rx_s = station_xyz[1] - xc
+        ry_s = station_xyz[2] - yc
+        rz_s = station_xyz[3] - zc
+        dist2 = rx_s * rx_s + ry_s * ry_s + rz_s * rz_s
+        dist2 < 1.0e-12 && continue
+
+        dBz_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, iBz(Eq)] - u_arr[i, j - 1, k, iBz(Eq)]) * inv_dx[2] : 0.0
+        dBy_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, iBy(Eq)] - u_arr[i, j, k - 1, iBy(Eq)]) * inv_dx[3] : 0.0
+        dBx_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, iBx(Eq)] - u_arr[i, j, k - 1, iBx(Eq)]) * inv_dx[3] : 0.0
+        dBz_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, iBz(Eq)] - u_arr[i - 1, j, k, iBz(Eq)]) * inv_dx[1] : 0.0
+        dBy_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, iBy(Eq)] - u_arr[i - 1, j, k, iBy(Eq)]) * inv_dx[1] : 0.0
+        dBx_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, iBx(Eq)] - u_arr[i, j - 1, k, iBx(Eq)]) * inv_dx[2] : 0.0
+
+        jx = dBz_dy - dBy_dz
+        jy = dBx_dz - dBz_dx
+        jz = dBy_dx - dBx_dy
+
+        fac = inv4pi_dV / (dist2 * sqrt(dist2))
+        dbx += fac * (jy * rz_s - jz * ry_s)
+        dby += fac * (jz * rx_s - jx * rz_s)
+        dbz += fac * (jx * ry_s - jy * rx_s)
+    end
+    return (dbx, dby, dbz)
 end
 
 """
@@ -97,7 +140,7 @@ function compute_ground_mag(
         r_min::Float64 = 0.0,
     )::SVector{3, Float64} where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq, AbstractMomentMaxwellEq}}
     fill_ghost_cells!(solver, solver.time)
-    dbx = 0.0; dby = 0.0; dbz = 0.0
+    acc = Ref((0.0, 0.0, 0.0))
     inv4pi = 1.0 / (4π)
     active = solver.grid.active_dirs
     rmin2 = r_min * r_min
@@ -106,50 +149,22 @@ function compute_ground_mag(
         plo = AMReX.prob_lo(solver.grid, lev)
         dx = AMReX.cell_size(solver.grid, lev)
         inv_dx = AMReX.inv_cell_size(solver.grid, lev)
-        dV = cell_volume(solver.grid, lev)
+        inv4pi_dV = inv4pi * cell_volume(solver.grid, lev)
         u_mf = solver.state_new[lev + 1]
         cs_mf = solver.grid.cell_status[lev + 1]
 
-        mfi = AMReX.JlMFIter(u_mf, false)
-        try
-            while AMReX.is_valid(mfi)
-                vbx = AMReX.valid_box(mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                u_arr = AMReX.array4(u_mf, mfi)
-                cs_arr = AMReX.iarray4(cs_mf, mfi)
-                @inbounds for k in rz, j in ry, i in rx
-                    Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
-                    xc, yc, zc = cell_center(plo, dx, i, j, k)
-                    (xc * xc + yc * yc + zc * zc < rmin2) && continue
-                    rx_s = station_xyz[1] - xc
-                    ry_s = station_xyz[2] - yc
-                    rz_s = station_xyz[3] - zc
-                    dist2 = rx_s * rx_s + ry_s * ry_s + rz_s * rz_s
-                    dist2 < 1.0e-12 && continue
-
-                    dBz_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, iBz(Eq)] - u_arr[i, j - 1, k, iBz(Eq)]) * inv_dx[2] : 0.0
-                    dBy_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, iBy(Eq)] - u_arr[i, j, k - 1, iBy(Eq)]) * inv_dx[3] : 0.0
-                    dBx_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, iBx(Eq)] - u_arr[i, j, k - 1, iBx(Eq)]) * inv_dx[3] : 0.0
-                    dBz_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, iBz(Eq)] - u_arr[i - 1, j, k, iBz(Eq)]) * inv_dx[1] : 0.0
-                    dBy_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, iBy(Eq)] - u_arr[i - 1, j, k, iBy(Eq)]) * inv_dx[1] : 0.0
-                    dBx_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, iBx(Eq)] - u_arr[i, j - 1, k, iBx(Eq)]) * inv_dx[2] : 0.0
-
-                    jx = dBz_dy - dBy_dz
-                    jy = dBx_dz - dBz_dx
-                    jz = dBy_dx - dBx_dy
-
-                    fac = inv4pi * dV / (dist2 * sqrt(dist2))
-                    dbx += fac * (jy * rz_s - jz * ry_s)
-                    dby += fac * (jz * rx_s - jx * rz_s)
-                    dbz += fac * (jx * ry_s - jy * rx_s)
-                end
-                AMReX.next!(mfi)
-            end
-        finally
-            AMReX.close!(mfi)
+        AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            cs_arr = AMReX.iarray4(cs_mf, mfi)
+            fx, fy, fz = _ground_mag_fab(
+                u_arr, cs_arr, rx, ry, rz, plo, dx, inv_dx, active, station_xyz, rmin2, inv4pi_dV, Eq,
+            )
+            a = acc[]
+            acc[] = (a[1] + fx, a[2] + fy, a[3] + fz)
         end
     end
 
+    dbx, dby, dbz = acc[]
     return SVector{3, Float64}(
         AMReX.parallel_reduce_sum_real(dbx),
         AMReX.parallel_reduce_sum_real(dby),

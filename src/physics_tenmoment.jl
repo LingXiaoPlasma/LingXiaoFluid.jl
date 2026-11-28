@@ -494,84 +494,71 @@ end
         bx = om_b * base[iBx(Eq)] + beta_stage * unew[iBx(Eq)]
         by = om_b * base[iBy(Eq)] + beta_stage * unew[iBy(Eq)]
         bz = om_b * base[iBz(Eq)] + beta_stage * unew[iBz(Eq)]
-
-        Nsys = 3 * NF + 3
-        A = MMatrix{Nsys, Nsys, Float64}(I)
-        rhs = MVector{Nsys, Float64}(undef)
         bdt = beta_stage * dt
-        ie_off = 3 * NF
 
         ex0 = base[iEx(Eq)]; ey0 = base[iEy(Eq)]; ez0 = base[iEz(Eq)]
         jx0 = 0.0; jy0 = 0.0; jz0 = 0.0
+        rho_v = MVector{NF, Float64}(undef)
+        rhs_mx = MVector{NF, Float64}(undef)
+        rhs_my = MVector{NF, Float64}(undef)
+        rhs_mz = MVector{NF, Float64}(undef)
 
         @inbounds for f in 1:NF
-            off = 3 * (f - 1)
             imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f)
             qm = phys.q_over_m[f]
             rho_f = unew[iFluidRho(Eq, f)]
+            rho_v[f] = rho_f
             mx0 = base[imx]; my0 = base[imy]; mz0 = base[imz]
 
             sx0 = qm * (rho_f * ex0 + my0 * bz - mz0 * by)
             sy0 = qm * (rho_f * ey0 + mz0 * bx - mx0 * bz)
             sz0 = qm * (rho_f * ez0 + mx0 * by - my0 * bx)
-            rhs[off + 1] = (mx_expl[f] - mx0) + dt * sx0
-            rhs[off + 2] = (my_expl[f] - my0) + dt * sy0
-            rhs[off + 3] = (mz_expl[f] - mz0) + dt * sz0
+            rhs_mx[f] = (mx_expl[f] - mx0) + dt * sx0
+            rhs_my[f] = (my_expl[f] - my0) + dt * sy0
+            rhs_mz[f] = (mz_expl[f] - mz0) + dt * sz0
 
             jx0 += qm * mx0; jy0 += qm * my0; jz0 += qm * mz0
-
-            a = bdt * qm
-            A[off + 1, off + 2] -= a * bz; A[off + 1, off + 3] += a * by
-            A[off + 2, off + 1] += a * bz; A[off + 2, off + 3] -= a * bx
-            A[off + 3, off + 1] -= a * by; A[off + 3, off + 2] += a * bx
-
-            ae = bdt * qm * rho_f
-            A[off + 1, ie_off + 1] -= ae
-            A[off + 2, ie_off + 2] -= ae
-            A[off + 3, ie_off + 3] -= ae
-
-            aj = bdt * phys.c_light2 * qm
-            A[ie_off + 1, off + 1] += aj
-            A[ie_off + 2, off + 2] += aj
-            A[ie_off + 3, off + 3] += aj
         end
-        rhs[ie_off + 1] = (unew[iEx(Eq)] - ex0) - dt * phys.c_light2 * jx0
-        rhs[ie_off + 2] = (unew[iEy(Eq)] - ey0) - dt * phys.c_light2 * jy0
-        rhs[ie_off + 3] = (unew[iEz(Eq)] - ez0) - dt * phys.c_light2 * jz0
 
-        dx_sol = SMatrix{Nsys, Nsys, Float64}(A) \ SVector{Nsys, Float64}(rhs)
+        dmx, dmy, dmz, (dex, dey, dez) = _solve_lorentz_e_system(
+            bx, by, bz, phys.q_over_m, SVector{NF, Float64}(rho_v),
+            SVector{NF, Float64}(rhs_mx), SVector{NF, Float64}(rhs_my), SVector{NF, Float64}(rhs_mz),
+            (unew[iEx(Eq)] - ex0) - dt * phys.c_light2 * jx0,
+            (unew[iEy(Eq)] - ey0) - dt * phys.c_light2 * jy0,
+            (unew[iEz(Eq)] - ez0) - dt * phys.c_light2 * jz0,
+            bdt, phys.c_light2,
+        )
 
-        unew[iEx(Eq)] = ex0 + dx_sol[ie_off + 1]
-        unew[iEy(Eq)] = ey0 + dx_sol[ie_off + 2]
-        unew[iEz(Eq)] = ez0 + dx_sol[ie_off + 3]
+        unew[iEx(Eq)] = ex0 + dex
+        unew[iEy(Eq)] = ey0 + dey
+        unew[iEz(Eq)] = ez0 + dez
 
         @inbounds for f in 1:NF
-            off = 3 * (f - 1)
             ir = iFluidRho(Eq, f)
             imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f)
             ipxx = iFluidPxx(Eq, f); ipxy = iFluidPxy(Eq, f); ipxz = iFluidPxz(Eq, f)
             ipyy = iFluidPyy(Eq, f); ipyz = iFluidPyz(Eq, f); ipzz = iFluidPzz(Eq, f)
 
             mx0 = base[imx]; my0 = base[imy]; mz0 = base[imz]
-            mx_n = mx0 + dx_sol[off + 1]
-            my_n = my0 + dx_sol[off + 2]
-            mz_n = mz0 + dx_sol[off + 3]
+            mx_n = mx0 + dmx[f]
+            my_n = my0 + dmy[f]
+            mz_n = mz0 + dmz[f]
             unew[imx] = mx_n; unew[imy] = my_n; unew[imz] = mz_n
 
             mx_bar = om_b * mx0 + beta_stage * mx_n
             my_bar = om_b * my0 + beta_stage * my_n
             mz_bar = om_b * mz0 + beta_stage * mz_n
-            dmx = mx_n - mx_expl[f]
-            dmy = my_n - my_expl[f]
-            dmz = mz_n - mz_expl[f]
+            dmx_s = mx_n - mx_expl[f]
+            dmy_s = my_n - my_expl[f]
+            dmz_s = mz_n - mz_expl[f]
             inv_rn = 1.0 / unew[ir]
 
-            pxx = exx_v[f] + (2.0 * mx_bar * dmx - mx_n * mx_n) * inv_rn
-            pxy = exy_v[f] + (mx_bar * dmy + my_bar * dmx - mx_n * my_n) * inv_rn
-            pxz = exz_v[f] + (mx_bar * dmz + mz_bar * dmx - mx_n * mz_n) * inv_rn
-            pyy = eyy_v[f] + (2.0 * my_bar * dmy - my_n * my_n) * inv_rn
-            pyz = eyz_v[f] + (my_bar * dmz + mz_bar * dmy - my_n * mz_n) * inv_rn
-            pzz = ezz_v[f] + (2.0 * mz_bar * dmz - mz_n * mz_n) * inv_rn
+            pxx = exx_v[f] + (2.0 * mx_bar * dmx_s - mx_n * mx_n) * inv_rn
+            pxy = exy_v[f] + (mx_bar * dmy_s + my_bar * dmx_s - mx_n * my_n) * inv_rn
+            pxz = exz_v[f] + (mx_bar * dmz_s + mz_bar * dmx_s - mx_n * mz_n) * inv_rn
+            pyy = eyy_v[f] + (2.0 * my_bar * dmy_s - my_n * my_n) * inv_rn
+            pyz = eyz_v[f] + (my_bar * dmz_s + mz_bar * dmy_s - my_n * mz_n) * inv_rn
+            pzz = ezz_v[f] + (2.0 * mz_bar * dmz_s - mz_n * mz_n) * inv_rn
 
             pxx, pxy, pxz, pyy, pyz, pzz, rep = _enforce_spd_pressure(pxx, pxy, pxz, pyy, pyz, pzz, phys.p_min)
             rep && (is_bad = true)

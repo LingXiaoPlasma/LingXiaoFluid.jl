@@ -520,57 +520,45 @@ end
     if phys.use_point_implicit
         beta_stage = (!stage.is_time_accurate || (stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1)) ? 1.0 : phys.beta_point_impl
         bx = unew[iBx(Eq)]; by = unew[iBy(Eq)]; bz = unew[iBz(Eq)]
-        Nsys = 3 * NF + 3
-        A = MMatrix{Nsys, Nsys, Float64}(I)
-        rhs = MVector{Nsys, Float64}(undef)
         bdt = beta_stage * dt
-        ie_off = 3 * NF
 
         ex0 = base[iEx(Eq)]; ey0 = base[iEy(Eq)]; ez0 = base[iEz(Eq)]
         jx0 = 0.0; jy0 = 0.0; jz0 = 0.0
+        rho_v = MVector{NF, Float64}(undef)
+        rhs_mx = MVector{NF, Float64}(undef)
+        rhs_my = MVector{NF, Float64}(undef)
+        rhs_mz = MVector{NF, Float64}(undef)
 
         @inbounds for f in 1:NF
-            off = 3 * (f - 1)
             imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f)
             qm = phys.q_over_m[f]
             rho_f = unew[iFluidRho(Eq, f)]
+            rho_v[f] = rho_f
             mx0 = base[imx]; my0 = base[imy]; mz0 = base[imz]
 
             # S_M(x_base) = qm * (rho_f * E_base + M_base × B)
             sx0 = qm * (rho_f * ex0 + my0 * bz - mz0 * by)
             sy0 = qm * (rho_f * ey0 + mz0 * bx - mx0 * bz)
             sz0 = qm * (rho_f * ez0 + mx0 * by - my0 * bx)
-            rhs[off + 1] = (unew[imx] - mx0) + dt * sx0
-            rhs[off + 2] = (unew[imy] - my0) + dt * sy0
-            rhs[off + 3] = (unew[imz] - mz0) + dt * sz0
+            rhs_mx[f] = (unew[imx] - mx0) + dt * sx0
+            rhs_my[f] = (unew[imy] - my0) + dt * sy0
+            rhs_mz[f] = (unew[imz] - mz0) + dt * sz0
 
             jx0 += qm * mx0; jy0 += qm * my0; jz0 += qm * mz0
-
-            # -bdt * dS_M/dM
-            a = bdt * qm
-            A[off + 1, off + 2] -= a * bz; A[off + 1, off + 3] += a * by
-            A[off + 2, off + 1] += a * bz; A[off + 2, off + 3] -= a * bx
-            A[off + 3, off + 1] -= a * by; A[off + 3, off + 2] += a * bx
-            # -bdt * dS_M/dE
-            ae = bdt * qm * rho_f
-            A[off + 1, ie_off + 1] -= ae
-            A[off + 2, ie_off + 2] -= ae
-            A[off + 3, ie_off + 3] -= ae
-            # -bdt * dS_E/dM = +bdt * c^2 * qm
-            aj = bdt * phys.c_light2 * qm
-            A[ie_off + 1, off + 1] += aj
-            A[ie_off + 2, off + 2] += aj
-            A[ie_off + 3, off + 3] += aj
         end
-        rhs[ie_off + 1] = (unew[iEx(Eq)] - ex0) - dt * phys.c_light2 * jx0
-        rhs[ie_off + 2] = (unew[iEy(Eq)] - ey0) - dt * phys.c_light2 * jy0
-        rhs[ie_off + 3] = (unew[iEz(Eq)] - ez0) - dt * phys.c_light2 * jz0
 
-        dx_sol = SMatrix{Nsys, Nsys, Float64}(A) \ SVector{Nsys, Float64}(rhs)
+        dmx, dmy, dmz, (dex, dey, dez) = _solve_lorentz_e_system(
+            bx, by, bz, phys.q_over_m, SVector{NF, Float64}(rho_v),
+            SVector{NF, Float64}(rhs_mx), SVector{NF, Float64}(rhs_my), SVector{NF, Float64}(rhs_mz),
+            (unew[iEx(Eq)] - ex0) - dt * phys.c_light2 * jx0,
+            (unew[iEy(Eq)] - ey0) - dt * phys.c_light2 * jy0,
+            (unew[iEz(Eq)] - ez0) - dt * phys.c_light2 * jz0,
+            bdt, phys.c_light2,
+        )
 
-        ex_n = ex0 + dx_sol[ie_off + 1]
-        ey_n = ey0 + dx_sol[ie_off + 2]
-        ez_n = ez0 + dx_sol[ie_off + 3]
+        ex_n = ex0 + dex
+        ey_n = ey0 + dey
+        ez_n = ez0 + dez
         unew[iEx(Eq)] = ex_n; unew[iEy(Eq)] = ey_n; unew[iEz(Eq)] = ez_n
 
         om_b = 1.0 - beta_stage
@@ -579,12 +567,11 @@ end
         ez_bar = om_b * ez0 + beta_stage * ez_n
 
         @inbounds for f in 1:NF
-            off = 3 * (f - 1)
             ir = iFluidRho(Eq, f); imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f); ip = iFluidP(Eq, f)
             mx0 = base[imx]; my0 = base[imy]; mz0 = base[imz]
-            mx_n = mx0 + dx_sol[off + 1]
-            my_n = my0 + dx_sol[off + 2]
-            mz_n = mz0 + dx_sol[off + 3]
+            mx_n = mx0 + dmx[f]
+            my_n = my0 + dmy[f]
+            mz_n = mz0 + dmz[f]
             unew[imx] = mx_n; unew[imy] = my_n; unew[imz] = mz_n
 
             if is_conserv

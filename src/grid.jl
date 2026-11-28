@@ -14,12 +14,27 @@ mutable struct FluidGrid <: AbstractAMReXGrid{3}
     config::GridConfig
     amr::AMReX.JlAmrCoreAllocated
     geoms::Vector{AMReX.JlGeometryAllocated}
+    domain_lo::Vector{NTuple{3, Int}}
+    domain_hi::Vector{NTuple{3, Int}}
     cell_status::Vector{AMReX.JliMultiFabAllocated}
     is_fake_1d::Bool
     is_fake_2d::Bool
     ndim::Int
     active_dirs::NTuple{3, Bool}
     refine_shapes::Vector{AbstractGeoShape}
+end
+
+function _cache_domain_bounds(geoms::Vector{AMReX.JlGeometryAllocated})
+    nlev = length(geoms)
+    dlo = Vector{NTuple{3, Int}}(undef, nlev)
+    dhi = Vector{NTuple{3, Int}}(undef, nlev)
+    @inbounds for l in 1:nlev
+        dom = AMReX.domain(geoms[l])
+        rx, ry, rz = AMReX.bounds(dom)
+        dlo[l] = (first(rx), first(ry), first(rz))
+        dhi[l] = (last(rx), last(ry), last(rz))
+    end
+    return dlo, dhi
 end
 
 function FluidGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
@@ -44,8 +59,9 @@ function FluidGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Ab
 
     nlev = Int(AMReX.finest_level(amr)) + 1
     geoms = cache_level_geometries(amr)
+    dlo, dhi = _cache_domain_bounds(geoms)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    grid = FluidGrid(cfg, amr, geoms, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
+    grid = FluidGrid(cfg, amr, geoms, dlo, dhi, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
@@ -58,8 +74,9 @@ function FluidGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes
     active_dirs = (nx > 1, ny > 1, nz > 1)
     nlev = Int(AMReX.finest_level(amr)) + 1
     geoms = cache_level_geometries(amr)
+    dlo, dhi = _cache_domain_bounds(geoms)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    grid = FluidGrid(cfg, amr, geoms, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
+    grid = FluidGrid(cfg, amr, geoms, dlo, dhi, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
@@ -100,6 +117,8 @@ end
 
 function rebuild_status_masks!(g::FluidGrid)
     nlev = n_levels(g)
+    g.geoms = cache_level_geometries(g.amr)
+    g.domain_lo, g.domain_hi = _cache_domain_bounds(g.geoms)
     resize!(g.cell_status, nlev)
     ng = g.config.n_ghost
     for lev in 0:(nlev - 1)

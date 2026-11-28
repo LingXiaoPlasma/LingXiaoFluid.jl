@@ -16,14 +16,11 @@ function apply_outer_bc!(
     is_per = grid.config.is_periodic
     (is_per[1] && is_per[2] && is_per[3]) && return nothing
 
-    geom = AMReX.geometry(grid, lev)
-    dom = AMReX.domain(geom)
-    rx_d, ry_d, rz_d = AMReX.bounds(dom)
-    dlo = (first(rx_d), first(ry_d), first(rz_d))
-    dhi = (last(rx_d), last(ry_d), last(rz_d))
+    dlo = grid.domain_lo[lev + 1]
+    dhi = grid.domain_hi[lev + 1]
     plo = AMReX.prob_lo(grid, lev)
     dx = AMReX.cell_size(grid, lev)
-    nv = nvar(Eq)
+    nv = Val(nvar(Eq))
 
     fixed_u = _fixed_boundary_cons(phys)
 
@@ -32,28 +29,28 @@ function apply_outer_bc!(
         # X boundaries
         if !is_per[1]
             if first(ax) < dlo[1]
-                _fill_face_bc!(arr, bc.xlo, 1, -1, dlo[1], first(ax):(dlo[1] - 1), ay, az, plo, dx, time, fixed_u, vary_fn, Eq, nv)
+                _fill_face_bc!(arr, bc.xlo, Val(1), -1, dlo[1], first(ax):(dlo[1] - 1), ay, az, plo, dx, time, fixed_u, vary_fn, Eq, nv)
             end
             if last(ax) > dhi[1]
-                _fill_face_bc!(arr, bc.xhi, 1, +1, dhi[1], (dhi[1] + 1):last(ax), ay, az, plo, dx, time, fixed_u, vary_fn, Eq, nv)
+                _fill_face_bc!(arr, bc.xhi, Val(1), +1, dhi[1], (dhi[1] + 1):last(ax), ay, az, plo, dx, time, fixed_u, vary_fn, Eq, nv)
             end
         end
         # Y boundaries
         if !is_per[2] && !grid.is_fake_1d
             if first(ay) < dlo[2]
-                _fill_face_bc!(arr, bc.ylo, 2, -1, dlo[2], ax, first(ay):(dlo[2] - 1), az, plo, dx, time, fixed_u, vary_fn, Eq, nv)
+                _fill_face_bc!(arr, bc.ylo, Val(2), -1, dlo[2], ax, first(ay):(dlo[2] - 1), az, plo, dx, time, fixed_u, vary_fn, Eq, nv)
             end
             if last(ay) > dhi[2]
-                _fill_face_bc!(arr, bc.yhi, 2, +1, dhi[2], ax, (dhi[2] + 1):last(ay), az, plo, dx, time, fixed_u, vary_fn, Eq, nv)
+                _fill_face_bc!(arr, bc.yhi, Val(2), +1, dhi[2], ax, (dhi[2] + 1):last(ay), az, plo, dx, time, fixed_u, vary_fn, Eq, nv)
             end
         end
         # Z boundaries
         if !is_per[3] && !grid.is_fake_2d
             if first(az) < dlo[3]
-                _fill_face_bc!(arr, bc.zlo, 3, -1, dlo[3], ax, ay, first(az):(dlo[3] - 1), plo, dx, time, fixed_u, vary_fn, Eq, nv)
+                _fill_face_bc!(arr, bc.zlo, Val(3), -1, dlo[3], ax, ay, first(az):(dlo[3] - 1), plo, dx, time, fixed_u, vary_fn, Eq, nv)
             end
             if last(az) > dhi[3]
-                _fill_face_bc!(arr, bc.zhi, 3, +1, dhi[3], ax, ay, (dhi[3] + 1):last(az), plo, dx, time, fixed_u, vary_fn, Eq, nv)
+                _fill_face_bc!(arr, bc.zhi, Val(3), +1, dhi[3], ax, ay, (dhi[3] + 1):last(az), plo, dx, time, fixed_u, vary_fn, Eq, nv)
             end
         end
     end
@@ -64,50 +61,50 @@ end
 @inline _fixed_boundary_cons(phys::MhdPhysics) = prim_to_cons_state(phys, phys.solar_wind)
 
 function _fill_face_bc!(
-        arr, bct::OuterBCType, dir::Int, side::Int, edge::Int,
+        arr, bct::OuterBCType, ::Val{Dir}, side::Int, edge::Int,
         rx, ry, rz, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
         time::Float64, fixed_u::SVector{NV, Float64}, vary_fn,
-        ::Type{Eq}, nv::Int,
-    ) where {Eq, NV}
+        ::Type{Eq}, ::Val{NV},
+    ) where {Dir, Eq, NV}
     bct == BC_PERIODIC && return nothing
 
-    @inbounds for k in rz, j in ry, i in rx
-        if bct == BC_FLOAT
-            ii = dir == 1 ? edge : i
-            jj = dir == 2 ? edge : j
-            kk = dir == 3 ? edge : k
-            for n in 1:nv
-                arr[i, j, k, n] = arr[ii, jj, kk, n]
+    if bct == BC_FIXED || bct == BC_INFLOW
+        @inbounds for n in 1:NV
+            val = fixed_u[n]
+            for k in rz, j in ry, i in rx
+                arr[i, j, k, n] = val
             end
-        elseif bct == BC_FIXED || bct == BC_INFLOW
-            for n in 1:nv
-                arr[i, j, k, n] = fixed_u[n]
-            end
-        elseif bct == BC_VARY && vary_fn !== nothing
+        end
+    elseif bct == BC_VARY && vary_fn !== nothing
+        @inbounds for k in rz, j in ry, i in rx
             xc, yc, zc = cell_center(plo, dx, i, j, k)
             u_val = vary_fn(xc, yc, zc, time)
-            for n in 1:nv
+            for n in 1:NV
                 arr[i, j, k, n] = u_val[n]
             end
-        elseif bct == BC_REFLECT
-            # Mirror across the boundary face:
-            # for side == -1 (i < edge), mirror = 2*edge - 1 - i
-            # for side == +1 (i > edge), mirror = 2*edge + 1 - i
-            mi = dir == 1 ? (side < 0 ? 2 * edge - 1 - i : 2 * edge + 1 - i) : i
-            mj = dir == 2 ? (side < 0 ? 2 * edge - 1 - j : 2 * edge + 1 - j) : j
-            mk = dir == 3 ? (side < 0 ? 2 * edge - 1 - k : 2 * edge + 1 - k) : k
-            mi = clamp(mi, first(axes(arr, 1)), last(axes(arr, 1)))
-            mj = clamp(mj, first(axes(arr, 2)), last(axes(arr, 2)))
-            mk = clamp(mk, first(axes(arr, 3)), last(axes(arr, 3)))
-            for n in 1:nv
-                sgn = _reflect_sign(Eq, dir, n)
-                arr[i, j, k, n] = sgn * arr[mi, mj, mk, n]
+        end
+    elseif bct == BC_REFLECT
+        ax1, ax2, ax3 = axes(arr, 1), axes(arr, 2), axes(arr, 3)
+        lo1, hi1 = first(ax1), last(ax1)
+        lo2, hi2 = first(ax2), last(ax2)
+        lo3, hi3 = first(ax3), last(ax3)
+        signs = SVector{NV, Float64}(ntuple(n -> _reflect_sign(Eq, Dir, n), Val(NV)))
+        offset = side < 0 ? (2 * edge - 1) : (2 * edge + 1)
+        @inbounds for k in rz, j in ry, i in rx
+            mi = Dir == 1 ? clamp(offset - i, lo1, hi1) : i
+            mj = Dir == 2 ? clamp(offset - j, lo2, hi2) : j
+            mk = Dir == 3 ? clamp(offset - k, lo3, hi3) : k
+            for n in 1:NV
+                arr[i, j, k, n] = signs[n] * arr[mi, mj, mk, n]
             end
-        else
-            ii = dir == 1 ? edge : i
-            jj = dir == 2 ? edge : j
-            kk = dir == 3 ? edge : k
-            for n in 1:nv
+        end
+    else
+        # BC_FLOAT and fallback zero-gradient extrapolation
+        @inbounds for n in 1:NV
+            for k in rz, j in ry, i in rx
+                ii = Dir == 1 ? edge : i
+                jj = Dir == 2 ? edge : j
+                kk = Dir == 3 ? edge : k
                 arr[i, j, k, n] = arr[ii, jj, kk, n]
             end
         end
