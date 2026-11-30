@@ -107,6 +107,14 @@ function allocate_face_mf(
     return AMReX.allocate_face_mf(g.amr, lev, dir, ncomp, nghost; init_val = init_val)
 end
 
+function allocate_edge_mf(
+        g::FluidGrid, lev::Integer, dir::Integer, ncomp::Integer,
+        nghost::Union{Integer, NTuple{3, Integer}} = 0;
+        init_val::Float64 = 0.0,
+    )::AMReX.JlMultiFabAllocated
+    return AMReX.allocate_edge_mf(g.amr, lev, dir, ncomp, nghost; init_val = init_val)
+end
+
 function allocate_cell_imf(
         g::FluidGrid, lev::Integer, ncomp::Integer,
         nghost::Union{Integer, NTuple{3, Integer}} = g.config.n_ghost;

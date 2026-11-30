@@ -43,6 +43,9 @@ function _parse_limiter_str(s::AbstractString)::LimiterType
     u == "minmod" && return LIMITER_MINMOD
     u == "mc" && return LIMITER_MC
     u == "mc3" && return LIMITER_MC3
+    u == "weno3" && return LIMITER_WENO3
+    (u == "wenoz5" || u == "weno5") && return LIMITER_WENOZ5
+    u == "ppm" && return LIMITER_PPM
     return LIMITER_MC
 end
 

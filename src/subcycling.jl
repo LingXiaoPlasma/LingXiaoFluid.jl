@@ -15,10 +15,19 @@ function advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt
     # Save old state & timestamps on this level
     AMReX.copy_from!(solver.state_old[lev + 1], solver.state_new[lev + 1], 0, 0, nv, 0)
     solver.time_old[lev + 1] = time
+    use_ct = solver.solver_cfg.use_ct
+    if use_ct
+        fb = solver.face_B[lev + 1]
+        fbo = solver.face_B_old[lev + 1]
+        for d in 1:3
+            AMReX.copy_from!(fbo[d], fb[d], 0, 0, 1, 0)
+        end
+    end
 
-    # Reset flux register between lev and lev+1 (if finer level exists)
+    # Reset flux registers between lev and lev+1 (if finer level exists)
     if lev + 1 < nlev
         AMReX.reset!(solver.flux_regs[lev + 1])
+        use_ct && AMReX.reset!(solver.edge_flux_regs[lev + 1])
     end
 
     n_stage = solver.solver_cfg.n_stage
@@ -40,9 +49,17 @@ function advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt
 
         fill_ghost_cells_subcycled!(solver, lev, t_stage)
         compute_fluxes_level!(solver, lev)
+        if use_ct
+            fill_flux_ghosts_ct!(solver, lev)
+            compute_ct_edge_E_level!(solver, lev)
+        end
         update_cells_level!(solver, lev, dt_stage, stage)
+        if use_ct
+            update_ct_face_B_level!(solver, lev, dt_stage, stage)
+            sync_cell_B_from_face_B_level!(solver, lev)
+        end
 
-        # Accumulate fluxes into YAFluxRegister with stage time weights
+        # Accumulate fluxes (and CT edge electric fields) into registers with stage time weights
         w_flx = _flux_stage_weight(stage, dt)
         if w_flx > 0.0
             flx_tuple = solver.fluxes[lev + 1]
@@ -51,11 +68,25 @@ function advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt
                 AMReX.each_fab(solver.state_new[lev + 1]) do mfi, _, _
                     AMReX.crse_add!(fr_fine, mfi, flx_tuple, dx, w_flx; srccomp = 0, destcomp = 0, numcomp = nf)
                 end
+                if use_ct
+                    efr_fine = solver.edge_flux_regs[lev + 1]
+                    edge_tuple = solver.edge_E[lev + 1]
+                    AMReX.each_fab(solver.state_new[lev + 1]; tiling = false) do mfi, _, _
+                        AMReX.crse_add!(efr_fine, mfi, edge_tuple, w_flx)
+                    end
+                end
             end
             if lev > 0
                 fr_crse = solver.flux_regs[lev]
                 AMReX.each_fab(solver.state_new[lev + 1]) do mfi, _, _
                     AMReX.fine_add!(fr_crse, mfi, flx_tuple, dx, w_flx; srccomp = 0, destcomp = 0, numcomp = nf)
+                end
+                if use_ct
+                    efr_crse = solver.edge_flux_regs[lev]
+                    edge_tuple = solver.edge_E[lev + 1]
+                    AMReX.each_fab(solver.state_new[lev + 1]; tiling = false) do mfi, _, _
+                        AMReX.fine_add!(efr_crse, mfi, edge_tuple, w_flx)
+                    end
                 end
             end
         end
@@ -75,12 +106,23 @@ function advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt
         # Conservative refluxing onto level `lev`
         _reflux_level!(solver, lev)
 
+        if use_ct
+            AMReX.reflux!(solver.edge_flux_regs[lev + 1], solver.face_B[lev + 1])
+            AMReX.average_down_faces!(
+                solver.face_B[lev + 2], solver.face_B[lev + 1],
+                rr, AMReX.geometry(solver.grid, lev),
+            )
+        end
+
         # Average down fine level onto covered coarse cells
         AMReX.average_down!(
             solver.state_new[lev + 2], solver.state_new[lev + 1],
             AMReX.geometry(solver.grid, lev + 1), AMReX.geometry(solver.grid, lev),
             Int32(0), Int32(nv), Int32(rr[1]), Int32(rr[2]), Int32(rr[3]),
         )
+        if use_ct
+            sync_cell_B_from_face_B_level!(solver, lev)
+        end
     end
     return nothing
 end

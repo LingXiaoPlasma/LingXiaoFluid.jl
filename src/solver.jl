@@ -33,6 +33,10 @@ mutable struct FluidSolver{
     state_old::Vector{AMReX.JlMultiFabAllocated}
     fluxes::Vector{NTuple{3, AMReX.JlMultiFabAllocated}}
     flux_regs::Vector{AMReX.JlYAFluxRegisterAllocated}
+    face_B::Vector{NTuple{3, AMReX.JlMultiFabAllocated}}
+    face_B_old::Vector{NTuple{3, AMReX.JlMultiFabAllocated}}
+    edge_E::Vector{NTuple{3, AMReX.JlMultiFabAllocated}}
+    edge_flux_regs::Vector{AMReX.JlEdgeFluxRegisterAllocated}
     scratch_pool::ScratchMultiFabPool
     # Time bookkeeping
     time::Float64
@@ -75,28 +79,61 @@ function FluidSolver(
     nv = nvar(Eq)
     nfc = nface_comp(phys)
     ng = grid.config.n_ghost
+    req_ng = required_ghosts(lim)
+    ng >= req_ng || throw(
+        ArgumentError("GridConfig.n_ghost = $ng is smaller than required $req_ng for $(typeof(lim))")
+    )
+    if solver_cfg.use_ct && !use_b(Eq)
+        throw(ArgumentError("Constrained Transport (use_ct=true) requires magnetic field equations"))
+    end
 
     state_new = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
     state_old = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
     fluxes = Vector{NTuple{3, AMReX.JlMultiFabAllocated}}(undef, nlev)
     flux_regs = AMReX.JlYAFluxRegisterAllocated[]
+    face_B = NTuple{3, AMReX.JlMultiFabAllocated}[]
+    face_B_old = NTuple{3, AMReX.JlMultiFabAllocated}[]
+    edge_E = NTuple{3, AMReX.JlMultiFabAllocated}[]
+    edge_flux_regs = AMReX.JlEdgeFluxRegisterAllocated[]
 
+    ng_flux = solver_cfg.use_ct ? 1 : 0
     for lev in 0:(nlev - 1)
         state_new[lev + 1] = allocate_cell_mf(grid, lev, nv, ng)
         state_old[lev + 1] = allocate_cell_mf(grid, lev, nv, ng)
         fluxes[lev + 1] = (
-            allocate_face_mf(grid, lev, 1, nfc, 0),
-            allocate_face_mf(grid, lev, 2, nfc, 0),
-            allocate_face_mf(grid, lev, 3, nfc, 0),
+            allocate_face_mf(grid, lev, 1, nfc, ng_flux),
+            allocate_face_mf(grid, lev, 2, nfc, ng_flux),
+            allocate_face_mf(grid, lev, 3, nfc, ng_flux),
         )
+        if solver_cfg.use_ct
+            push!(face_B, (
+                allocate_face_mf(grid, lev, 1, 1, 1),
+                allocate_face_mf(grid, lev, 2, 1, 1),
+                allocate_face_mf(grid, lev, 3, 1, 1),
+            ))
+            push!(face_B_old, (
+                allocate_face_mf(grid, lev, 1, 1, 1),
+                allocate_face_mf(grid, lev, 2, 1, 1),
+                allocate_face_mf(grid, lev, 3, 1, 1),
+            ))
+            push!(edge_E, (
+                allocate_edge_mf(grid, lev, 1, 1, 0),
+                allocate_edge_mf(grid, lev, 2, 1, 0),
+                allocate_edge_mf(grid, lev, 3, 1, 0),
+            ))
+        end
     end
     for lev in 1:(nlev - 1)
         push!(flux_regs, AMReX.YAFluxRegister(grid.amr, lev, nflux(Eq)))
+        if solver_cfg.use_ct
+            push!(edge_flux_regs, AMReX.EdgeFluxRegister(grid.amr, lev, 1))
+        end
     end
 
     return FluidSolver{Eq, typeof(lim), typeof(flx), Phys, U, typeof(vary_bc_fn)}(
         grid, phys, lim, flx, solver_cfg, amr_cfg, bc_cfg, units, vary_bc_fn,
-        state_new, state_old, fluxes, flux_regs, ScratchMultiFabPool(),
+        state_new, state_old, fluxes, flux_regs,
+        face_B, face_B_old, edge_E, edge_flux_regs, ScratchMultiFabPool(),
         0.0, 0.0, 0, zeros(Float64, nlev), zeros(Float64, nlev),
         0, 0.0, zeros(Float64, nv), _TileEntry[], Int[], Float64[],
         ionosphere, exosphere,
@@ -129,10 +166,16 @@ function init_state!(solver::FluidSolver{Eq}, ic_fn; is_primitive::Bool = true) 
                 end
             end
         end
+        if solver.solver_cfg.use_ct
+            init_ct_face_B_from_ic!(solver, lev, ic_fn, plo, dx)
+        end
         apply_body_bc!(mf, solver.grid, lev, solver.phys)
         AMReX.copy_from!(solver.state_old[lev + 1], mf, 0, 0, nv, 0)
         solver.time_new[lev + 1] = solver.time
         solver.time_old[lev + 1] = solver.time
+    end
+    if solver.solver_cfg.use_ct
+        finalize_ct_init!(solver)
     end
     average_down!(solver)
     fill_ghost_cells!(solver, solver.time)
@@ -245,6 +288,24 @@ function _compute_fluxes_dir_fab!(
                     _store_svec_linear!(ptr_f, f_row + ii, stride_cf, fdata, Val(NFC))
                     w2 = w3
                 end
+            elseif Lim <: Union{WenoZ5Limiter, PpmLimiter}
+                w0 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 3, stride_cu, Val(NV)))
+                w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 2, stride_cu, Val(NV)))
+                w2 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 1, stride_cu, Val(NV)))
+                w3 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row, stride_cu, Val(NV)))
+                w4 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row + 1, stride_cu, Val(NV)))
+                for ii in 0:(nlen - 1)
+                    w5 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row + ii + 2, stride_cu, Val(NV)))
+                    wL, wR = _reconstruct_vec6(lim, w0, w1, w2, w3, w4, w5, beta)
+                    b0 = use_b0_flag ? eval_b0(phys, plo[1] + (i0 + ii) * dx[1], yf, zf) : (0.0, 0.0, 0.0)
+                    fdata = face_flux(phys, flx, wL, wR, Val(1), b0)
+                    _store_svec_linear!(ptr_f, f_row + ii, stride_cf, fdata, Val(NFC))
+                    w0 = w1
+                    w1 = w2
+                    w2 = w3
+                    w3 = w4
+                    w4 = w5
+                end
             else
                 w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 2, stride_cu, Val(NV)))
                 w2 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 1, stride_cu, Val(NV)))
@@ -274,6 +335,12 @@ function _compute_fluxes_dir_fab!(
                 w3 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub, stride_cu, Val(NV)))
                 if Lim === FirstOrderLimiter
                     wL, wR = w2, w3
+                elseif Lim <: Union{WenoZ5Limiter, PpmLimiter}
+                    w0 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub - 3 * stride_step, stride_cu, Val(NV)))
+                    w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub - 2 * stride_step, stride_cu, Val(NV)))
+                    w4 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub + stride_step, stride_cu, Val(NV)))
+                    w5 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub + 2 * stride_step, stride_cu, Val(NV)))
+                    wL, wR = _reconstruct_vec6(lim, w0, w1, w2, w3, w4, w5, beta)
                 else
                     w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub - 2 * stride_step, stride_cu, Val(NV)))
                     w4 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub + stride_step, stride_cu, Val(NV)))
@@ -308,6 +375,12 @@ function _compute_fluxes_dir_fab!(
 
         if Lim === FirstOrderLimiter
             wL, wR = w2, w3
+        elseif Lim <: Union{WenoZ5Limiter, PpmLimiter}
+            w0 = cons_to_prim(phys, _load_svec(u_arr, i - 3 * di, j - 3 * dj, k - 3 * dk, Val(NV)))
+            w1 = cons_to_prim(phys, _load_svec(u_arr, i - 2 * di, j - 2 * dj, k - 2 * dk, Val(NV)))
+            w4 = cons_to_prim(phys, _load_svec(u_arr, i + di, j + dj, k + dk, Val(NV)))
+            w5 = cons_to_prim(phys, _load_svec(u_arr, i + 2 * di, j + 2 * dj, k + 2 * dk, Val(NV)))
+            wL, wR = _reconstruct_vec6(lim, w0, w1, w2, w3, w4, w5, beta)
         else
             u1 = _load_svec(u_arr, i - 2 * di, j - 2 * dj, k - 2 * dk, Val(NV))
             u4 = _load_svec(u_arr, i + di, j + dj, k + dk, Val(NV))
@@ -379,6 +452,11 @@ function _compute_fluxes_level_typed!(
     nfc = Val(nface_comp(solver.phys))
     beta = solver.solver_cfg.limiter_beta
     fx_mf, fy_mf, fz_mf = solver.fluxes[lev + 1]
+    if solver.solver_cfg.use_ct
+        solver.grid.active_dirs[1] && AMReX.set_val!(fx_mf, NaN)
+        solver.grid.active_dirs[2] && AMReX.set_val!(fy_mf, NaN)
+        solver.grid.active_dirs[3] && AMReX.set_val!(fz_mf, NaN)
+    end
 
     _compute_fluxes_dir_level!(solver, u_mf, fx_mf, plo, dx, lim_use, beta, nv, nfc, Val(1))
     _compute_fluxes_dir_level!(solver, u_mf, fy_mf, plo, dx, lim_use, beta, nv, nfc, Val(2))
@@ -919,8 +997,16 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
 
         nlev = n_levels(solver.grid)
         nv = nvar(Eq)
+        use_ct = solver.solver_cfg.use_ct
         for lev in 0:(nlev - 1)
             AMReX.copy_from!(solver.state_old[lev + 1], solver.state_new[lev + 1], 0, 0, nv, 0)
+            if use_ct
+                fb = solver.face_B[lev + 1]
+                fbo = solver.face_B_old[lev + 1]
+                for d in 1:3
+                    AMReX.copy_from!(fbo[d], fb[d], 0, 0, 1, 0)
+                end
+            end
             solver.time_old[lev + 1] = solver.time
         end
 
@@ -943,9 +1029,36 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
 
             fill_ghost_cells!(solver, t_stage)
             compute_fluxes!(solver)
+            if use_ct
+                for lev in 0:(nlev - 1)
+                    fill_flux_ghosts_ct!(solver, lev)
+                    compute_ct_edge_E_level!(solver, lev)
+                end
+                if nlev > 1
+                    for lev in (nlev - 1):-1:1
+                        rr = AMReX.ref_ratio_tuple(solver.grid, lev - 1)
+                        AMReX.average_down_edges!(solver.edge_E[lev + 1], solver.edge_E[lev], rr)
+                    end
+                end
+            end
             replace_coarse_fluxes!(solver)
             update_cells!(solver, dt_stage, stage)
             average_down!(solver)
+            if use_ct
+                for lev in 0:(nlev - 1)
+                    update_ct_face_B_level!(solver, lev, dt_stage, stage)
+                end
+                if nlev > 1
+                    for lev in (nlev - 1):-1:1
+                        rr = AMReX.ref_ratio_tuple(solver.grid, lev - 1)
+                        cgeom = AMReX.geometry(solver.grid, lev - 1)
+                        AMReX.average_down_faces!(solver.face_B[lev + 1], solver.face_B[lev], rr, cgeom)
+                    end
+                end
+                for lev in 0:(nlev - 1)
+                    sync_cell_B_from_face_B_level!(solver, lev)
+                end
+            end
         end
 
         after_step!(solver, dt)

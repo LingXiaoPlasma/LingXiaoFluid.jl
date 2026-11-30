@@ -46,6 +46,7 @@ include("initial_conditions.jl")
 include("solver.jl")
 include("amr.jl")
 include("subcycling.jl")
+include("ct.jl")
 include("io.jl")
 include("physics_multiion.jl")
 include("physics_fivemoment.jl")
@@ -63,6 +64,7 @@ include("exosphere.jl")
 export Bit
 export OuterBCType, BC_PERIODIC, BC_FLOAT, BC_FIXED, BC_VARY, BC_REFLECT, BC_INFLOW
 export LimiterType, LIMITER_FIRST_ORDER, LIMITER_MINMOD, LIMITER_MC, LIMITER_MC3
+export LIMITER_WENO3, LIMITER_WENOZ5, LIMITER_PPM
 export FluxSchemeType, FLUX_RUSANOV, FLUX_LINDE, FLUX_SOKOLOV, FLUX_HLLD
 export AbstractGeoShape, BoxShape, SphereShape, ShellShape, contains_point
 export BCConfig, GridConfig, AmrConfig, SolverConfig
@@ -82,12 +84,13 @@ export iFluidPxx, iFluidPxy, iFluidPxz, iFluidPyy, iFluidPyz, iFluidPzz
 export iEx, iEy, iEz, iHypB, iHypE
 
 export FluidGrid, n_levels, face_box_array, cell_volume, inv_cell_volume, cell_center
-export allocate_cell_mf, allocate_face_mf, allocate_cell_imf
+export allocate_cell_mf, allocate_face_mf, allocate_edge_mf, allocate_cell_imf
 export rebuild_status_masks!, update_cell_status!, mark_refined_cells!
 
 export AbstractTimedObject, get_timer, reset_timer!, print_timer
 
 export AbstractLimiter, FirstOrderLimiter, MinmodLimiter, McLimiter, Mc3Limiter
+export Weno3Limiter, WenoZ5Limiter, PpmLimiter, stencil_width, required_ghosts
 export make_limiter, reconstruct
 export AbstractFluxScheme, RusanovFlux, LindeFlux, SokolovFlux, HlldFlux
 export make_flux_scheme, hll_combine
@@ -106,6 +109,7 @@ export SixMomentShockTubeIC, TenMomentShockTubeIC, TenMomentGemReconnectIC
 export FluidSolver, init_state!, fill_ghost_cells!, compute_fluxes!, replace_coarse_fluxes!
 export update_cells!, average_down!, after_step!, compute_dt, advance!, step!, run!
 export regrid!, advance_subcycled!
+export init_ct_from_potential!, compute_ct_divb, compute_ct_divb_all
 export compute_totals, write_plotfile, write_idl_out, save_checkpoint!, load_checkpoint!
 
 export SolarWindTable, read_solar_wind_file

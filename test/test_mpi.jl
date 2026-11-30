@@ -302,6 +302,47 @@ try
             println("MPI ($nprocs ranks) 2-Level AMR Subcycling PASSED: m6_E=$(m6_amr_t1.total_energy), m10_E=$(m10_amr_t1.total_energy)")
         end
     end
+
+    # Multi-rank 3D 2-level AMR Constrained Transport (EdgeFluxRegister + FaceDivFree + div B = 0)
+    ct_grid_cfg = GridConfig(
+        n_cells = (8, 8, 8),
+        prob_lo = (0.0, 0.0, 0.0),
+        prob_hi = (1.0, 1.0, 1.0),
+        is_periodic = (true, true, true),
+        max_level = 1,
+        max_grid_size = 4,
+        blocking_factor = 4,
+    )
+    ct_rbox = AbstractGeoShape[BoxShape((0.25, 0.25, 0.25), (0.75, 0.75, 0.75))]
+    ct_grid = FluidGrid(ct_grid_cfg; refine_shapes = ct_rbox)
+    ct_scfg = SolverConfig(
+        n_order = 2, limiter = LIMITER_MC, flux = FLUX_HLLD,
+        n_stage = 2, is_half_step = true, cfl = 0.25,
+        use_subcycling = true, use_ct = true,
+    )
+    ct_solver = FluidSolver(ct_grid, MhdPhysics(MhdEq); solver_cfg = ct_scfg)
+    init_state!(
+        ct_solver, (x, y, z) -> (
+            1.0, 0.1 * cos(2π * y), -0.1 * sin(2π * x), 0.05 * sin(2π * z),
+            0.0, 0.0, 0.0, 0.5,
+        )
+    )
+    init_ct_from_potential!(
+        ct_solver, (x, y, z) -> (
+            0.0, 0.05 * cos(2π * x) * cos(2π * z), 0.05 * sin(2π * x) * sin(2π * y),
+        )
+    )
+    ct_divb0 = compute_ct_divb_all(ct_solver)
+    run!(ct_solver; max_steps = 4)
+    ct_divb1 = compute_ct_divb_all(ct_solver)
+    if rank == 0
+        @testset "MPI ($nprocs ranks) 3D 2-Level AMR CT" begin
+            @test n_levels(ct_grid) == 2
+            @test ct_divb0 < 1.0e-13
+            @test ct_divb1 < 1.0e-13
+            println("MPI ($nprocs ranks) 3D 2-Level AMR CT PASSED: divB=$ct_divb1")
+        end
+    end
     AMReX.parallel_barrier()
 finally
     GC.gc()

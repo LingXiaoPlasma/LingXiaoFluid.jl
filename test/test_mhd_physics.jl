@@ -202,4 +202,133 @@
         )
         @test isapprox(unew_f[2] - u_init[2], 0.1 * 0.4 / g2_exp; rtol = 1.0e-13)
     end
+
+    @testset "Physics AMR Taggers (grad_vars, |curl B|, Lohner)" begin
+        gcfg = GridConfig(
+            n_cells = (16, 16, 1),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (1.0, 1.0, 1.0),
+            is_periodic = (true, true, true),
+            max_level = 1,
+            max_grid_size = 8,
+            blocking_factor = 4,
+        )
+        # Current-sheet profile: constant density and pressure, localized shear in By(x) -> high |curl B| near x=0.5
+        sheet_ic = (x, y, z) -> (
+            1.0, 0.0, 0.0, 0.0,
+            0.0, tanh((x - 0.5) / 0.08), 0.0,
+            1.0,
+        )
+
+        # 1.grad_vars multi-variable tagging triggers on By even when Rho has grad=0
+        s_gv = FluidSolver(
+            FluidGrid(gcfg), MhdPhysics(MhdEq);
+            amr_cfg = AmrConfig(grad_var = 1, grad_vars = [1, iBy(MhdEq)], grad_threshold = 0.2),
+        )
+        init_state!(s_gv, sheet_ic)
+        @test n_levels(s_gv.grid) == 1
+        regrid!(s_gv, 0.0)
+        @test n_levels(s_gv.grid) == 2
+
+        # 2. |curl B| current-density tagging alone (huge grad_threshold disables grad tagger)
+        s_jb = FluidSolver(
+            FluidGrid(gcfg), MhdPhysics(MhdEq);
+            amr_cfg = AmrConfig(grad_threshold = 1.0e9, curl_b_threshold = 2.0),
+        )
+        init_state!(s_jb, sheet_ic)
+        regrid!(s_jb, 0.0)
+        @test n_levels(s_jb.grid) == 2
+
+        # 3. Lohner normalized second-difference curvature tagging
+        s_lh = FluidSolver(
+            FluidGrid(gcfg), MhdPhysics(MhdEq);
+            amr_cfg = AmrConfig(grad_threshold = 1.0e9, lohner_vars = [iBy(MhdEq)], lohner_threshold = 0.25),
+        )
+        init_state!(s_lh, sheet_ic)
+        regrid!(s_lh, 0.0)
+        @test n_levels(s_lh.grid) == 2
+    end
+
+    @testset "Constrained Transport (2D OT + 3D 2-level AMR + Subcycling + Regrid)" begin
+        # 2D Orszag-Tang with CT
+        ot_grid = FluidGrid(GridConfig(
+            n_cells = (16, 16, 1),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (1.0, 1.0, 1.0),
+            is_periodic = (true, true, true),
+            max_grid_size = 8,
+            blocking_factor = 4,
+        ))
+        ot_scfg = SolverConfig(
+            n_order = 2, limiter = LIMITER_MC, flux = FLUX_HLLD,
+            n_stage = 2, is_half_step = true, cfl = 0.3, use_ct = true,
+        )
+        ot_solver = FluidSolver(ot_grid, MhdPhysics(MhdEq; gamma = 5 / 3); solver_cfg = ot_scfg)
+        init_state!(ot_solver, OrszagTangIC())
+        @test compute_ct_divb_all(ot_solver) < 1.0e-13
+        for _ in 1:6
+            step!(ot_solver)
+        end
+        @test compute_ct_divb_all(ot_solver) < 1.0e-13
+        tot_ot = compute_totals(ot_solver)
+        @test isfinite(tot_ot.total_energy) && tot_ot.b_energy > 0.0
+
+        # 3D 2-level AMR CT from vector potential, testing synced and subcycled stepping + FaceDivFree regrid
+        amr3_cfg = GridConfig(
+            n_cells = (8, 8, 8),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (1.0, 1.0, 1.0),
+            is_periodic = (true, true, true),
+            max_level = 1,
+            max_grid_size = 8,
+            blocking_factor = 4,
+        )
+        rbox3 = BoxShape((0.25, 0.25, 0.25), (0.75, 0.75, 0.75))
+        pot_fn = (x, y, z) -> (
+            0.0,
+            0.05 * cos(2π * x) * cos(2π * z),
+            0.05 * sin(2π * x) * sin(2π * y),
+        )
+        base_ic3 = (x, y, z) -> (
+            1.0 + 0.1 * sin(2π * z),
+            0.1 * cos(2π * y), -0.1 * sin(2π * x), 0.05 * sin(2π * z),
+            0.0, 0.0, 0.0,
+            0.5,
+        )
+
+        for do_sub in (false, true)
+            g3 = FluidGrid(amr3_cfg; refine_shapes = AbstractGeoShape[rbox3])
+            sc3 = SolverConfig(
+                n_order = 2, limiter = LIMITER_MINMOD, flux = FLUX_HLLD,
+                n_stage = 2, is_half_step = true, cfl = 0.25,
+                use_subcycling = do_sub, use_ct = true,
+            )
+            s3 = FluidSolver(g3, MhdPhysics(MhdEq); solver_cfg = sc3)
+            init_state!(s3, base_ic3)
+            init_ct_from_potential!(s3, pot_fn)
+            @test n_levels(g3) == 2
+            @test compute_ct_divb_all(s3) < 1.0e-13
+            for _ in 1:4
+                step!(s3; dt = 0.01)
+            end
+            @test compute_ct_divb_all(s3) < 1.0e-13
+        end
+
+        # Dynamic regrid with FaceDivFree prolongation preserves div B == 0
+        g_dyn = FluidGrid(amr3_cfg)
+        s_dyn = FluidSolver(
+            g_dyn, MhdPhysics(MhdEq);
+            solver_cfg = SolverConfig(n_order = 2, limiter = LIMITER_MC, flux = FLUX_HLLD, cfl = 0.25, use_ct = true),
+            amr_cfg = AmrConfig(grad_var = iBy(MhdEq), grad_threshold = 0.05),
+        )
+        init_state!(s_dyn, base_ic3)
+        init_ct_from_potential!(s_dyn, pot_fn)
+        @test n_levels(g_dyn) == 1
+        step!(s_dyn; dt = 0.01)
+        regrid!(s_dyn, s_dyn.time)
+        @test n_levels(g_dyn) == 2
+        @test compute_ct_divb_all(s_dyn) < 1.0e-13
+        step!(s_dyn; dt = 0.01)
+        @test compute_ct_divb_all(s_dyn) < 1.0e-13
+    end
 end

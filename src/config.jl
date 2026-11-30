@@ -34,6 +34,9 @@ Slope limiter types matching BATS-R-US / FLX `#SCHEME`:
     LIMITER_MINMOD = 1
     LIMITER_MC = 2
     LIMITER_MC3 = 3
+    LIMITER_WENO3 = 4
+    LIMITER_WENOZ5 = 5
+    LIMITER_PPM = 6
 end
 
 """
@@ -95,10 +98,16 @@ Base.@kwdef struct AmrConfig
     regrid_interval::Int = -1
     refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[]
     grad_var::Int = 1
+    grad_vars::Vector{Int} = Int[]
     grad_threshold::Float64 = 0.2
+    curl_b_threshold::Float64 = 0.0
+    lohner_vars::Vector{Int} = Int[]
+    lohner_threshold::Float64 = 0.3
+    lohner_eps::Float64 = 0.01
     coarsen_threshold::Float64 = 0.05
     n_error_buf::Int = 1
     interp_type::AMReX.InterpType = AMReX.CellConservativeLinear
+    tag_fn::Any = nothing
 end
 
 """
@@ -118,6 +127,7 @@ Base.@kwdef struct SolverConfig
     use_subcycling::Bool = false
     use_fofc::Bool = false
     use_threading::Bool = true
+    use_ct::Bool = false
     # Semi-implicit & Implicit options (Phase 3)
     use_semi_implicit::Bool = false
     semi_impl_coeff::Float64 = 1.0
