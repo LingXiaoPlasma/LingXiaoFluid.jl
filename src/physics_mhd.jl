@@ -740,8 +740,19 @@ end
                       face_flux(phys, scheme, wLeft, wRight, Val(3), b0)
 end
 
+@inline function _boris_gamma2(
+        phys::MhdPhysics{Eq, NV}, u::SVector{NV, Float64}, b0::NTuple{3, Float64},
+    )::Float64 where {Eq, NV}
+    fbx = u[iBx(Eq)] + b0[1]
+    fby = u[iBy(Eq)] + b0[2]
+    fbz = u[iBz(Eq)] + b0[3]
+    rho = max(1.0e-30, u[iRho(Eq)])
+    return 1.0 + ((fbx * fbx + fby * fby + fbz * fbz) / rho) * phys.inv_clight2
+end
+
 @inline function _state_to_conservative(
         phys::MhdPhysics{Eq, NV}, u::SVector{NV, Float64}, is_conserv::Bool,
+        b0::NTuple{3, Float64} = (0.0, 0.0, 0.0),
     )::SVector{NV, Float64} where {Eq, NV}
     out = MVector{NV, Float64}(u)
     if is_conserv
@@ -758,6 +769,12 @@ end
     end
     if use_pe(Eq) && phys.use_electron_entropy
         out[iPe(Eq)] = u[iPe(Eq)] * (u[iRho(Eq)] * phys.electron_per_mass)^(-phys.gamma_e_m1)
+    end
+    if phys.use_boris_simple
+        g2 = _boris_gamma2(phys, u, b0)
+        out[iRhoUx(Eq)] *= g2
+        out[iRhoUy(Eq)] *= g2
+        out[iRhoUz(Eq)] *= g2
     end
     return SVector{NV, Float64}(out)
 end
@@ -898,8 +915,8 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
 
     add_old = add_to_old_state(stage)
     need_old = add_old || stage.i_stage > 1
-    old_c = need_old ? _state_to_conservative(phys, u0, is_conserv) : u0
-    base_c = add_old ? old_c : _state_to_conservative(phys, u, is_conserv)
+    old_c = need_old ? _state_to_conservative(phys, u0, is_conserv, b0) : u0
+    base_c = add_old ? old_c : _state_to_conservative(phys, u, is_conserv, b0)
 
     unew = MVector{NV, Float64}(undef)
     @inbounds for n in 1:NV
@@ -931,6 +948,17 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
     is_bad = !(unew[iRho(Eq)] > 0.0) && (phys.rho_min < 0.0 || phys.use_fofc_repair)
     if phys.rho_min >= 0.0
         unew[iRho(Eq)] = max(phys.rho_min, unew[iRho(Eq)])
+    end
+
+    if phys.use_boris_simple
+        rho_b = max(1.0e-30, unew[iRho(Eq)])
+        fbx_n = unew[iBx(Eq)] + b0[1]
+        fby_n = unew[iBy(Eq)] + b0[2]
+        fbz_n = unew[iBz(Eq)] + b0[3]
+        inv_g2 = 1.0 / (1.0 + ((fbx_n * fbx_n + fby_n * fby_n + fbz_n * fbz_n) / rho_b) * phys.inv_clight2)
+        unew[iRhoUx(Eq)] *= inv_g2
+        unew[iRhoUy(Eq)] *= inv_g2
+        unew[iRhoUz(Eq)] *= inv_g2
     end
 
     # BATS-R-US dB trick on stage 1 of 2-stage half-step

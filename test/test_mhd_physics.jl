@@ -122,4 +122,36 @@
             @test isfile(joinpath(plt_path, "Header"))
         end
     end
+
+    @testset "Simple Boris momentum gamma_A^2 transform consistency" begin
+        phys_b = MhdPhysics(MhdEq; use_boris_simple = true, c_light = 2.0, gamma = 5 / 3)
+        u_init = SVector{8, Float64}(1.0, 0.3, -0.2, 0.1, 0.0, 2.0, 0.0, 0.25)
+        u_cons_b = LingXiaoFluid._state_to_conservative(phys_b, u_init, true, (0.0, 0.0, 0.0))
+        g2_exp = 1.0 + 4.0 / (2.0^2) # 1 + B^2 / (rho * c^2) = 2.0
+        @test u_cons_b[2] ≈ g2_exp * u_init[2]
+        @test u_cons_b[3] ≈ g2_exp * u_init[3]
+        @test u_cons_b[4] ≈ g2_exp * u_init[4]
+
+        # Zero flux divergence and zero source must preserve the initial state exactly
+        zero9 = zero(SVector{9, Float64})
+        nfc = LingXiaoFluid.nface_comp(phys_b)
+        zero_faces = (zero(SVector{nfc, Float64}), zero(SVector{nfc, Float64}), zero(SVector{nfc, Float64}))
+        st = LingXiaoFluid.StageInfo(1, 2, true, false)
+        unew, is_bad = LingXiaoFluid.update_cell(
+            phys_b, u_init, u_init, zero9,
+            zero_faces, zero_faces, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0),
+            0.05, st,
+        )
+        @test !is_bad
+        @test isapprox(unew, u_init; atol = 1.0e-14)
+
+        # A flux difference in momentum scales by 1 / gamma_A^2
+        rmx = SVector{9, Float64}(0.0, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        unew_f, _ = LingXiaoFluid.update_cell(
+            phys_b, u_init, u_init, rmx,
+            zero_faces, zero_faces, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0),
+            0.1, st,
+        )
+        @test isapprox(unew_f[2] - u_init[2], 0.1 * 0.4 / g2_exp; rtol = 1.0e-13)
+    end
 end

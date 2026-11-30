@@ -151,6 +151,10 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Abstract
     nf = nflux(Eq)
     phys = solver.phys
     st_mf = solver.state_new[lev + 1]
+    use_boris = phys.use_boris_simple
+    use_b0_flag = use_boris && has_b0(phys)
+    plo = use_b0_flag ? AMReX.prob_lo(solver.grid, lev) : (0.0, 0.0, 0.0)
+    dx = use_b0_flag ? AMReX.cell_size(solver.grid, lev) : (1.0, 1.0, 1.0)
     with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nf, 0; init_val = 0.0) do cons_mf
         # Pack conservative state (with Energy at slot `iEnergy(Eq)`)
         AMReX.each_fab(st_mf) do mfi, vbx, u_arr
@@ -170,6 +174,14 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Abstract
                     e += phys.inv_gamma_e_m1 * u_arr[i, j, k, iPe(Eq)]
                 end
                 c_arr[i, j, k, iEnergy(Eq)] = e
+                if use_boris
+                    b0 = use_b0_flag ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
+                    fbx = bx + b0[1]; fby = by + b0[2]; fbz = bz + b0[3]
+                    g2 = 1.0 + ((fbx * fbx + fby * fby + fbz * fbz) / rho) * phys.inv_clight2
+                    c_arr[i, j, k, iRhoUx(Eq)] = mx * g2
+                    c_arr[i, j, k, iRhoUy(Eq)] = my * g2
+                    c_arr[i, j, k, iRhoUz(Eq)] = mz * g2
+                end
             end
         end
 
@@ -184,12 +196,21 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Abstract
                     n == iP(Eq) && continue
                     u_arr[i, j, k, n] = c_arr[i, j, k, n]
                 end
+                rho = max(1.0e-30, c_arr[i, j, k, iRho(Eq)])
+                bx = c_arr[i, j, k, iBx(Eq)]; by = c_arr[i, j, k, iBy(Eq)]; bz = c_arr[i, j, k, iBz(Eq)]
+                mx = c_arr[i, j, k, iRhoUx(Eq)]; my = c_arr[i, j, k, iRhoUy(Eq)]; mz = c_arr[i, j, k, iRhoUz(Eq)]
+                if use_boris
+                    b0 = use_b0_flag ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
+                    fbx = bx + b0[1]; fby = by + b0[2]; fbz = bz + b0[3]
+                    inv_g2 = 1.0 / (1.0 + ((fbx * fbx + fby * fby + fbz * fbz) / rho) * phys.inv_clight2)
+                    mx *= inv_g2; my *= inv_g2; mz *= inv_g2
+                    u_arr[i, j, k, iRhoUx(Eq)] = mx
+                    u_arr[i, j, k, iRhoUy(Eq)] = my
+                    u_arr[i, j, k, iRhoUz(Eq)] = mz
+                end
                 if phys.use_non_conservative
                     u_arr[i, j, k, iP(Eq)] = c_arr[i, j, k, iP(Eq)]
                 else
-                    rho = max(1.0e-30, c_arr[i, j, k, iRho(Eq)])
-                    mx = c_arr[i, j, k, iRhoUx(Eq)]; my = c_arr[i, j, k, iRhoUy(Eq)]; mz = c_arr[i, j, k, iRhoUz(Eq)]
-                    bx = c_arr[i, j, k, iBx(Eq)]; by = c_arr[i, j, k, iBy(Eq)]; bz = c_arr[i, j, k, iBz(Eq)]
                     e_int = c_arr[i, j, k, iEnergy(Eq)] -
                         0.5 * (mx * mx + my * my + mz * mz) / rho -
                         0.5 * (bx * bx + by * by + bz * bz)
@@ -263,6 +284,60 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Union{Fi
                         pp = c_arr[i, j, k, iFluidPpar(Eq, f)]
                         u_arr[i, j, k, iFluidPpar(Eq, f)] = clamp(pp, p_floor, 3.0 * p_new - 2.0 * p_floor)
                     end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: MultiIonEq}
+    nv = nvar(Eq)
+    n_fl = nfluid(Eq)
+    nf = nflux(Eq)
+    phys = solver.phys
+    st_mf = solver.state_new[lev + 1]
+    with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nf, 0; init_val = 0.0) do cons_mf
+        AMReX.each_fab(st_mf) do mfi, vbx, u_arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            c_arr = AMReX.array4(cons_mf, mfi)
+            @inbounds for k in rz, j in ry, i in rx
+                for n in 1:nv
+                    c_arr[i, j, k, n] = u_arr[i, j, k, n]
+                end
+                for f in 1:n_fl
+                    rho = max(1.0e-30, u_arr[i, j, k, iFluidRho(Eq, f)])
+                    mx = u_arr[i, j, k, iFluidMx(Eq, f)]
+                    my = u_arr[i, j, k, iFluidMy(Eq, f)]
+                    mz = u_arr[i, j, k, iFluidMz(Eq, f)]
+                    p = u_arr[i, j, k, iFluidP(Eq, f)]
+                    c_arr[i, j, k, nv + f] = phys.inv_gamma_m1[f] * p + 0.5 * (mx * mx + my * my + mz * mz) / rho
+                end
+            end
+        end
+
+        AMReX.reflux!(solver.flux_regs[lev + 1], cons_mf; srccomp = 0, destcomp = 0, numcomp = nf)
+
+        AMReX.each_fab(st_mf) do mfi2, vbx, u_arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            c_arr = AMReX.array4(cons_mf, mfi2)
+            rho_floor = phys.rho_min > 0.0 ? phys.rho_min : 1.0e-30
+            p_floor = phys.p_min > 0.0 ? phys.p_min : 1.0e-30
+            @inbounds for k in rz, j in ry, i in rx
+                for n in 1:nv
+                    u_arr[i, j, k, n] = c_arr[i, j, k, n]
+                end
+                for f in 1:n_fl
+                    rho = max(rho_floor, c_arr[i, j, k, iFluidRho(Eq, f)])
+                    u_arr[i, j, k, iFluidRho(Eq, f)] = rho
+                    mx = c_arr[i, j, k, iFluidMx(Eq, f)]
+                    my = c_arr[i, j, k, iFluidMy(Eq, f)]
+                    mz = c_arr[i, j, k, iFluidMz(Eq, f)]
+                    e_int = c_arr[i, j, k, nv + f] - 0.5 * (mx * mx + my * my + mz * mz) / rho
+                    u_arr[i, j, k, iFluidP(Eq, f)] = max(p_floor, phys.gamma_m1[f] * e_int)
+                end
+                if use_pe(Eq)
+                    u_arr[i, j, k, iPe(Eq)] = max(phys.pe_min >= 0.0 ? phys.pe_min : 1.0e-30, c_arr[i, j, k, iPe(Eq)])
                 end
             end
         end

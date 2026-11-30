@@ -25,12 +25,20 @@ function (sw::SolarWindTable{NV})(x::Float64, y::Float64, z::Float64, t::Float64
 end
 
 """
-    read_solar_wind_file(filename::AbstractString, phys::MhdPhysics{MhdEq}, units::AbstractUnitSystem) -> SolarWindTable{8}
+    read_solar_wind_file(filename::AbstractString, phys::MhdPhysics{MhdEq}, units::AbstractUnitSystem = NormalizedUnits();
+                         temp_is_pressure::Bool = false) -> SolarWindTable{8}
 
 Parse a simplified SWMF/BATS-R-US solar wind file (`#START` followed by rows of
 `t[s] bx[nT] by[nT] bz[nT] ux[km/s] uy[km/s] uz[km/s] n[cm^-3] T[K]`).
+By default column 9 is converted from temperature `T [K]` via `P = n * k_B * T`; pass
+`temp_is_pressure = true` if column 9 already contains pressure in `Pa`.
 """
-function read_solar_wind_file(filename::AbstractString, phys::MhdPhysics{MhdEq}, units::AbstractUnitSystem = NormalizedUnits())
+function read_solar_wind_file(
+        filename::AbstractString,
+        phys::MhdPhysics{MhdEq},
+        units::AbstractUnitSystem = NormalizedUnits();
+        temp_is_pressure::Bool = false,
+    )
     times = Float64[]
     states = SVector{8, Float64}[]
     in_data = false
@@ -47,7 +55,9 @@ function read_solar_wind_file(filename::AbstractString, phys::MhdPhysics{MhdEq},
         t = parse(Float64, parts[1])
         bx = parse(Float64, parts[2]); by = parse(Float64, parts[3]); bz = parse(Float64, parts[4])
         ux = parse(Float64, parts[5]); uy = parse(Float64, parts[6]); uz = parse(Float64, parts[7])
-        rho = parse(Float64, parts[8]); p = parse(Float64, parts[9])
+        n_cc = parse(Float64, parts[8]); col9 = parse(Float64, parts[9])
+        rho = n_cc
+        p = temp_is_pressure ? col9 : (n_cc * 1.0e6 * KB_SI * col9)
         if units isa MhdUnits
             t = to_code(units, t * Unitful.u"s", :time)
             bx = to_code(units, bx * Unitful.u"nT", :magnetic)
@@ -56,8 +66,10 @@ function read_solar_wind_file(filename::AbstractString, phys::MhdPhysics{MhdEq},
             ux = to_code(units, ux * Unitful.u"km/s", :velocity)
             uy = to_code(units, uy * Unitful.u"km/s", :velocity)
             uz = to_code(units, uz * Unitful.u"km/s", :velocity)
-            rho = to_code(units, rho * 1.0e6 * MP_SI * Unitful.u"kg/m^3", :density)
-            p = to_code(units, p * Unitful.u"Pa", :pressure)
+            n_si = n_cc * 1.0e6
+            rho = to_code(units, n_si * MP_SI * Unitful.u"kg/m^3", :density)
+            p_si = temp_is_pressure ? col9 : (n_si * KB_SI * col9)
+            p = to_code(units, p_si * Unitful.u"Pa", :pressure)
         end
         w = SVector{8, Float64}(rho, ux, uy, uz, bx, by, bz, p)
         push!(times, t)

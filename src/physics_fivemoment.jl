@@ -18,6 +18,7 @@ struct FiveMomentPhysics{NF, NV} <: AbstractPhysics{FiveMomentEq{NF}}
     beta_point_impl::Float64
     rho_min::Float64
     p_min::Float64
+    fixed_state::SVector{NV, Float64}
 end
 
 function FiveMomentPhysics(
@@ -29,15 +30,27 @@ function FiveMomentPhysics(
         beta_point_impl::Float64 = 1.0,
         rho_min::Float64 = 1.0e-10,
         p_min::Float64 = 1.0e-10,
+        fixed_state::Union{Nothing, AbstractVector{<:Real}, Tuple} = nothing,
     ) where {NF}
-    nv = nvar(FiveMomentEq{NF})
+    Eq = FiveMomentEq{NF}
+    nv = nvar(Eq)
     g_vec = gamma isa Real ? SVector{NF, Float64}(ntuple(_ -> Float64(gamma), NF)) : SVector{NF, Float64}(gamma)
     gm1 = g_vec .- 1.0
     igm1 = 1.0 ./ gm1
     qm = SVector{NF, Float64}(q_over_m)
+    fs = if fixed_state === nothing
+        fs_m = MVector{nv, Float64}(ntuple(_ -> 0.0, Val(nv)))
+        for f in 1:NF
+            fs_m[iFluidRho(Eq, f)] = 1.0
+            fs_m[iFluidP(Eq, f)] = 0.1
+        end
+        SVector{nv, Float64}(fs_m)
+    else
+        SVector{nv, Float64}(fixed_state)
+    end
     return FiveMomentPhysics{NF, nv}(
         g_vec, gm1, igm1, qm, c_light, c_light * c_light,
-        hyp_decay, beta_point_impl, rho_min, p_min,
+        hyp_decay, beta_point_impl, rho_min, p_min, fs,
     )
 end
 
@@ -71,9 +84,7 @@ end
     return SVector{NV, Float64}(u)
 end
 
-@inline function _fixed_boundary_cons(::FiveMomentPhysics{NF, NV}) where {NF, NV}
-    return SVector{NV, Float64}(ntuple(_ -> 0.0, Val(NV)))
-end
+@inline _fixed_boundary_cons(phys::FiveMomentPhysics) = prim_to_cons_state(phys, phys.fixed_state)
 @inline _body_cons_state(phys::FiveMomentPhysics) = _fixed_boundary_cons(phys)
 
 @inline function _reflect_sign(::Type{FiveMomentEq{NF}}, dir::Int, n::Int)::Float64 where {NF}
@@ -82,6 +93,10 @@ end
         (n == iFluidMx(Eq, f) + dir - 1) && return -1.0
     end
     (n == iBx(Eq) + dir - 1) && return -1.0
+    if n >= iEx(Eq) && n <= iEz(Eq)
+        return (n == iEx(Eq) + dir - 1) ? 1.0 : -1.0
+    end
+    (n == iHypE(Eq)) && return -1.0
     return 1.0
 end
 
@@ -332,8 +347,35 @@ end
 
     if !add_old && stage.i_stage > 1
         c1 = rk_old_weight(stage)
-        @inbounds for n in 1:NV
-            unew[n] = c1 * u0[n] + (1.0 - c1) * unew[n]
+        c2 = 1.0 - c1
+        @inbounds for f in 1:NF
+            ir = iFluidRho(Eq, f); imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f); ip = iFluidP(Eq, f)
+            e0_f = phys.inv_gamma_m1[f] * u0[ip] + 0.5 * (u0[imx]^2 + u0[imy]^2 + u0[imz]^2) / max(1.0e-30, u0[ir])
+            e1_f = phys.inv_gamma_m1[f] * unew[ip] + 0.5 * (unew[imx]^2 + unew[imy]^2 + unew[imz]^2) / max(1.0e-30, unew[ir])
+            rho_c = c1 * u0[ir] + c2 * unew[ir]
+            if !(rho_c > 0.0)
+                is_bad = true
+                rho_c = phys.rho_min
+            elseif phys.rho_min >= 0.0 && rho_c < phys.rho_min
+                rho_c = phys.rho_min
+            end
+            mx_c = c1 * u0[imx] + c2 * unew[imx]
+            my_c = c1 * u0[imy] + c2 * unew[imy]
+            mz_c = c1 * u0[imz] + c2 * unew[imz]
+            e_c = c1 * e0_f + c2 * e1_f
+            unew[ir] = rho_c
+            unew[imx] = mx_c; unew[imy] = my_c; unew[imz] = mz_c
+            p_c = phys.gamma_m1[f] * (e_c - 0.5 * (mx_c * mx_c + my_c * my_c + mz_c * mz_c) / rho_c)
+            if !(p_c > 0.0)
+                is_bad = true
+                p_c = phys.p_min
+            elseif phys.p_min >= 0.0 && p_c < phys.p_min
+                p_c = phys.p_min
+            end
+            unew[ip] = p_c
+        end
+        @inbounds for n in iBx(Eq):iHypE(Eq)
+            unew[n] = c1 * u0[n] + c2 * unew[n]
         end
     end
 
@@ -347,14 +389,25 @@ end
 end
 
 @inline function _cell_wave_rate(
-        phys::FiveMomentPhysics{NF, NV}, ::SVector{NV, Float64},
+        phys::FiveMomentPhysics{NF, NV}, uc::SVector{NV, Float64},
         ::NTuple{3, Float64}, ::NTuple{3, Float64},
         inv_dx::NTuple{3, Float64}, active::NTuple{3, Bool},
         ::Int, ::Int, ::Int,
     )::Float64 where {NF, NV}
+    Eq = FiveMomentEq{NF}
+    w = cons_to_prim(phys, uc)
     rate = 0.0
-    active[1] && (rate += phys.c_light * inv_dx[1])
-    active[2] && (rate += phys.c_light * inv_dx[2])
-    active[3] && (rate += phys.c_light * inv_dx[3])
+    @inbounds for d in 1:3
+        active[d] || continue
+        c_d = phys.c_light
+        for f in 1:NF
+            rho = max(1.0e-30, w[iFluidRho(Eq, f)])
+            un = w[iFluidMx(Eq, f) + d - 1]
+            cs = sqrt(max(0.0, phys.gamma[f] * w[iFluidP(Eq, f)] / rho))
+            cf = abs(un) + cs
+            cf > c_d && (c_d = cf)
+        end
+        rate += c_d * inv_dx[d]
+    end
     return rate
 end

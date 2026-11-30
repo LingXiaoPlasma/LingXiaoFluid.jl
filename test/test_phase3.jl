@@ -105,6 +105,43 @@
         @test isapprox(s_mid[1], 1.5; atol = 1.0e-14)
         @test isapprox(s_mid[7], 0.0; atol = 1.0e-14)
 
+        # M1B regressions: read_solar_wind_file T[K] default & temp_is_pressure=true, plus MultiIonEq AMR subcycling
+        mktempdir() do swdir
+            swpath = joinpath(swdir, "sw.dat")
+            write(swpath, "#START\n0.0 0.0 0.0 -5.0 -400.0 0.0 0.0 5.0 1.0e5\n10.0 0.0 0.0 5.0 -400.0 0.0 0.0 5.0 2.0e5\n")
+            u_sw = PlanetaryMhdUnits()
+            p_sw = MhdPhysics(MhdEq)
+            tbl_T = read_solar_wind_file(swpath, p_sw, u_sw)
+            @test length(tbl_T.times) == 2
+            p_si_expected = 5.0e6 * LingXiaoFluid.KB_SI * 1.0e5
+            @test to_physical(u_sw, cons_to_prim(p_sw, tbl_T.states[1])[iP(MhdEq)], :pressure) ≈ p_si_expected rtol = 1.0e-10
+            tbl_P = read_solar_wind_file(swpath, p_sw, u_sw; temp_is_pressure = true)
+            @test to_physical(u_sw, cons_to_prim(p_sw, tbl_P.states[1])[iP(MhdEq)], :pressure) ≈ 1.0e5 rtol = 1.0e-10
+        end
+
+        g_mi_sub = FluidGrid(
+            GridConfig(
+                n_cells = (16, 16, 1),
+                prob_lo = (-4.0, -4.0, 0.0), prob_hi = (4.0, 4.0, 1.0),
+                is_periodic = (true, true, true), max_level = 1, max_grid_size = 8,
+            );
+            refine_shapes = AbstractGeoShape[BoxShape((-2.0, -2.0, -1.0), (2.0, 2.0, 2.0))],
+        )
+        s_mi_sub = FluidSolver(
+            g_mi_sub, MultiIonPhysics(MultiIonPeEq);
+            solver_cfg = SolverConfig(n_order = 2, flux = FLUX_RUSANOV, limiter = LIMITER_MC, n_stage = 2, is_half_step = true, cfl = 0.35, use_subcycling = true),
+        )
+        init_state!(
+            s_mi_sub, (x, y, z) -> SVector{14, Float64}(
+                0.8, 0.2, 0.05 * sin(π * x / 4.0), 0.0, 0.2,
+                0.2, 0.2, -0.05 * sin(π * x / 4.0), 0.0, 0.05,
+                1.0, 0.0, 0.0, 0.1,
+            ),
+        )
+        m_mi0 = compute_totals(s_mi_sub).mass
+        run!(s_mi_sub; max_steps = 2)
+        @test isapprox(compute_totals(s_mi_sub).mass, m_mi0; rtol = 1.0e-10)
+
         # MultiIonEq (with split B0) and FiveMomentEq diagnostics + ScalarEq rejection
         g_multi = FluidGrid(
             GridConfig(

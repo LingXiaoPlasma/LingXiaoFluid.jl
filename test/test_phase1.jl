@@ -18,7 +18,7 @@
     @testset "Unit systems" begin
         nu = NormalizedUnits()
         @test to_code(nu, 2.5, :length) == 2.5
-        @test to_physical(nu, 2.5, :velocity) == 2.5
+        @test_throws ArgumentError to_physical(nu, 2.5, :velocity)
         @test_throws ArgumentError to_code(nu, 1.0u"m", :length)
 
         pu = PlanetaryMhdUnits()
