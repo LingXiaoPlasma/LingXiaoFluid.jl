@@ -47,6 +47,9 @@ mutable struct FluidSolver{
     _tile_buf::Vector{_TileEntry}
     _nbad_buf::Vector{Int}
     _rate_buf::Vector{Float64}
+    # Optional space-weather couplings (ionosphere electrodynamics & neutral exosphere)
+    ionosphere::Any
+    exosphere::Any
     # Profiling
     timer::TimerOutput
 end
@@ -63,6 +66,8 @@ function FluidSolver(
         bc_cfg::BCConfig = BCConfig(),
         units::U = NormalizedUnits(),
         vary_bc_fn = nothing,
+        ionosphere = nothing,
+        exosphere = nothing,
     ) where {Eq <: AbstractEquation, Phys <: AbstractPhysics{Eq}, U <: AbstractUnitSystem}
     lim = make_limiter(solver_cfg.limiter, solver_cfg.n_order)
     flx = make_flux_scheme(solver_cfg.flux)
@@ -94,6 +99,7 @@ function FluidSolver(
         state_new, state_old, fluxes, flux_regs, ScratchMultiFabPool(),
         0.0, 0.0, 0, zeros(Float64, nlev), zeros(Float64, nlev),
         0, 0.0, zeros(Float64, nv), _TileEntry[], Int[], Float64[],
+        ionosphere, exosphere,
         TimerOutput(),
     )
 end
@@ -160,10 +166,17 @@ function fill_ghost_cells_level!(solver::FluidSolver{Eq}, lev::Int, time::Float6
         time = time, vary_fn = solver.vary_bc_fn,
         use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
     )
-    apply_body_bc!(
-        mf, solver.grid, lev, solver.phys;
-        use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
-    )
+    if solver.ionosphere === nothing || !solver.ionosphere.active
+        apply_body_bc!(
+            mf, solver.grid, lev, solver.phys;
+            use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
+        )
+    else
+        apply_ionosphere_body_bc!(
+            mf, solver.grid, lev, solver.phys, solver.ionosphere;
+            use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
+        )
+    end
     return nothing
 end
 
@@ -715,10 +728,17 @@ function _after_step_level!(solver::FluidSolver{Eq}, lev::Int, dt::Float64, ::Va
 end
 
 function after_step!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
-    has_after_step(solver.phys) || return nothing
-    nv = Val(nvar(Eq))
-    for lev in 0:(n_levels(solver.grid) - 1)
-        _after_step_level!(solver, lev, dt, nv)
+    has_after = has_after_step(solver.phys)
+    has_exo = solver.exosphere !== nothing
+    (has_after || has_exo) || return nothing
+    if has_after
+        nv = Val(nvar(Eq))
+        for lev in 0:(n_levels(solver.grid) - 1)
+            _after_step_level!(solver, lev, dt, nv)
+        end
+    end
+    if has_exo
+        apply_exosphere_sources!(solver, solver.exosphere, dt)
     end
     return nothing
 end
@@ -891,6 +911,10 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
             end
             solver.step += 1
             return solver
+        end
+
+        if solver.ionosphere !== nothing
+            update_ionosphere!(solver.ionosphere, solver)
         end
 
         nlev = n_levels(solver.grid)

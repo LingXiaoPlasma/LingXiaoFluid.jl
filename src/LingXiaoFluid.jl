@@ -11,6 +11,9 @@ using AMReX: AMReX, MPIDistVector, ScratchMultiFabPool, build_amrcore, cache_lev
     cell_center, face_box_array, invalidate_scratch_pool!, n_levels, with_scratch_mf!,
     write_plotfile
 import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_face_mf
+using Exosphere: Exosphere
+using IonosphereElectrodynamics: AbstractIonosphereFieldModel, DipoleFieldModel, IonosphereSolver,
+    eval_B0, eval_ionosphere_u_exb, ionosphere_field_view, map_fac_sample_point, solve_ionosphere!
 using Krylov: Krylov
 using LinearAlgebra: norm
 using LinearOperators: LinearOperator
@@ -53,6 +56,8 @@ include("semi_implicit.jl")
 include("implicit.jl")
 include("param_reader.jl")
 include("fleks_coupling.jl")
+include("ionosphere.jl")
+include("exosphere.jl")
 
 export Bit
 export OuterBCType, BC_PERIODIC, BC_FLOAT, BC_FIXED, BC_VARY, BC_REFLECT, BC_INFLOW
@@ -107,6 +112,8 @@ export sample_point, compute_ground_mag, trace_field_line
 export advance_semi_implicit_resistivity!, advance_implicit!
 export ParamConfig, read_param_in
 export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
+export FluidIonosphereCoupler, FluidExosphereSource
+export extract_fac!, update_ionosphere!, apply_ionosphere_body_bc!, apply_exosphere_sources!
 
 @setup_workload begin
     @compile_workload begin
