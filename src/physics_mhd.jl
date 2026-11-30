@@ -15,7 +15,7 @@ Single-fluid MHD physics configuration and device-equivalent pure Julia kernels 
 State vector stores `(Rho, [Sp...], Mx, My, Mz, Bx1, By1, Bz1, [Hyp], [Pe], [Ppar], P)` with
 pressures (not total energy) in the state array, matching BATS-R-US / C++ LingXiaoFluid.
 """
-struct MhdPhysics{Eq <: AbstractSingleFluidMhd, NV, UseB0} <: AbstractPhysics{Eq}
+struct MhdPhysics{Eq <: AbstractSingleFluidMhd, NV, UseB0, BF <: Union{Nothing, AbstractMagneticField}} <: AbstractPhysics{Eq}
     gamma::Float64
     gamma_m1::Float64
     inv_gamma_m1::Float64
@@ -59,6 +59,7 @@ struct MhdPhysics{Eq <: AbstractSingleFluidMhd, NV, UseB0} <: AbstractPhysics{Eq
     # Boundary & body states (primitive)
     body_state::SVector{NV, Float64}
     solar_wind::SVector{NV, Float64}
+    b0_field::BF
 end
 
 function MhdPhysics(
@@ -92,14 +93,16 @@ function MhdPhysics(
         dipole_moment::NTuple{3, Float64} = (0.0, 0.0, 0.0),
         body_state::Union{Nothing, AbstractVector{<:Real}, Tuple} = nothing,
         solar_wind::Union{Nothing, AbstractVector{<:Real}, Tuple} = nothing,
-    ) where {Eq <: AbstractSingleFluidMhd}
+        b0_field::BF = nothing,
+    ) where {Eq <: AbstractSingleFluidMhd, BF <: Union{Nothing, AbstractMagneticField}}
     nv = nvar(Eq)
     bs = body_state === nothing ? _default_mhd_prim(Eq) : SVector{nv, Float64}(body_state)
     sw = solar_wind === nothing ? _default_mhd_prim(Eq) : SVector{nv, Float64}(solar_wind)
     c_eff = c_light * c_light_factor
     c2 = c_eff * c_eff
     inv_c2 = (use_boris || use_boris_simple) ? (1.0 / c2) : 0.0
-    return MhdPhysics{Eq, nv, use_b0}(
+    effective_use_b0 = use_b0 || (b0_field !== nothing)
+    return MhdPhysics{Eq, nv, effective_use_b0, BF}(
         gamma, gamma - 1.0, 1.0 / (gamma - 1.0),
         gamma_e, gamma_e - 1.0, 1.0 / (gamma_e - 1.0),
         use_hyp && LingXiaoFluid.use_hyp(Eq), speed_hyp, hyp_decay,
@@ -109,7 +112,7 @@ function MhdPhysics(
         use_boris, use_boris_simple, c_light_factor, inv_c2, c2,
         tau_aniso, eta_resist, use_hall, hall_factor,
         rho_min, p_min, pe_min, use_fofc_repair,
-        use_b0, dipole_center, dipole_moment, bs, sw,
+        effective_use_b0, dipole_center, dipole_moment, bs, sw, b0_field,
     )
 end
 
@@ -164,7 +167,7 @@ Analytic dipole magnetic field `B0(r) = (3 (m·r̂) r̂ - m) / r^3`.
 """
 @inline eval_b0(::MhdPhysics{Eq, NV, false}, ::Float64, ::Float64, ::Float64) where {Eq, NV} = (0.0, 0.0, 0.0)
 
-@inline function eval_b0(phys::MhdPhysics{Eq, NV, true}, x::Float64, y::Float64, z::Float64)::NTuple{3, Float64} where {Eq, NV}
+@inline function eval_b0(phys::MhdPhysics{Eq, NV, true, Nothing}, x::Float64, y::Float64, z::Float64)::NTuple{3, Float64} where {Eq, NV}
     rx = x - phys.dipole_center[1]
     ry = y - phys.dipole_center[2]
     rz = z - phys.dipole_center[3]
@@ -179,6 +182,13 @@ Analytic dipole magnetic field `B0(r) = (3 (m·r̂) r̂ - m) / r^3`.
         (3.0 * mdotr * ry - my) * inv_r3,
         (3.0 * mdotr * rz - mz) * inv_r3,
     )
+end
+
+@inline function eval_b0(
+        phys::MhdPhysics{Eq, NV, true, BF}, x::Float64, y::Float64, z::Float64
+    )::NTuple{3, Float64} where {Eq, NV, BF <: AbstractMagneticField}
+    b = phys.b0_field(x, y, z)
+    return (Float64(b[1]), Float64(b[2]), Float64(b[3]))
 end
 
 @inline function cons_to_prim(::MhdPhysics{MhdEq, 8}, u::SVector{8, Float64})::SVector{8, Float64}

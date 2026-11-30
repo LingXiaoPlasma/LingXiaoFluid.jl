@@ -25,6 +25,7 @@ using LingXiaoBase: AbstractAMReXGrid, AbstractCallback, AbstractGeoShape, Abstr
 import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, rebuild_status_masks!,
     update_cell_status!
 using LingXiaoIO: LingXiaoIO
+using MagnetostaticsCore: AbstractMagneticField
 using PlasmaPopulations: C_SI, E_SI, KB_SI, ME_SI, MP_SI, MU0_SI
 using PrecompileTools: @setup_workload, @compile_workload
 using Printf: @printf

@@ -1,5 +1,6 @@
 using Exosphere
 using IonosphereElectrodynamics
+using MagnetostaticsCore: MagnetostaticsCore
 
 @testset "M2C: FluidExosphereSource & FluidIonosphereCoupler" begin
     if !AMReX.amrex_initialized()
@@ -161,4 +162,52 @@ using IonosphereElectrodynamics
         tots = compute_totals(solver)
         @test isfinite(tots.mass) && all(isfinite, tots.momentum) && isfinite(tots.total_energy)
     end
+end
+
+function _check_b0_alloc(phys, x, y, z)
+    eval_b0(phys, x, y, z)
+    return @allocated eval_b0(phys, x, y, z)
+end
+
+function _check_m3a_solver_alloc(solver, dt)
+    compute_dt(solver)
+    advance!(solver, dt)
+    return (@allocated compute_dt(solver)), (@allocated advance!(solver, dt))
+end
+
+@testset "M3A: MagnetostaticsCore AbstractMagneticField in MhdPhysics" begin
+    if !AMReX.amrex_initialized()
+        AMReX.amrex_init(false)
+    end
+
+    dip = MagnetostaticsCore.Dipole(SVector(0.0, 0.0, -0.5); r_min = 1.0e-6, k = 1.0)
+    phys_core = MhdPhysics(MhdEq; b0_field = dip)
+    phys_legacy = MhdPhysics(MhdEq; use_b0 = true, dipole_moment = (0.0, 0.0, -0.5))
+
+    @test has_b0(phys_core)
+    @test collect(eval_b0(phys_core, 1.3, -0.4, 0.6)) ≈ collect(eval_b0(phys_legacy, 1.3, -0.4, 0.6)) atol = 1.0e-14
+
+    comp = MagnetostaticsCore.CompositeField((dip, MagnetostaticsCore.UniformField(SVector(0.0, 0.0, -0.1))))
+    phys_comp = MhdPhysics(MhdEq; b0_field = comp)
+    @test has_b0(phys_comp)
+    @test collect(eval_b0(phys_comp, 1.3, -0.4, 0.6)) ≈ collect(eval_b0(phys_legacy, 1.3, -0.4, 0.6)) .+ [0.0, 0.0, -0.1] atol = 1.0e-14
+    @test _check_b0_alloc(phys_comp, 1.3, -0.4, 0.6) == 0
+
+    g = FluidGrid(GridConfig(
+        n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
+        is_periodic = (false, false, false), max_grid_size = 8,
+        use_body = true, body_radius = 1.0,
+    ))
+    sw = SVector{8, Float64}(1.0, -1.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.1)
+    bs = SVector{8, Float64}(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2)
+    phys_sim = MhdPhysics(MhdEq; b0_field = dip, use_boris_simple = true, c_light = 10.0, body_state = bs, solar_wind = sw)
+    bc = BCConfig(xlo = BC_FLOAT, xhi = BC_INFLOW, ylo = BC_FLOAT, yhi = BC_FLOAT, zlo = BC_FLOAT, zhi = BC_FLOAT)
+    solver = FluidSolver(g, phys_sim; solver_cfg = SolverConfig(flux = FLUX_LINDE, limiter = LIMITER_MC3, use_threading = false), bc_cfg = bc)
+    init_state!(solver, (x, y, z) -> sw)
+    dt = @inferred compute_dt(solver)
+    a_dt, a_adv = _check_m3a_solver_alloc(solver, dt)
+    @test a_dt == 0
+    @test a_adv == 0
+    tots = compute_totals(solver)
+    @test isfinite(tots.mass) && isfinite(tots.total_energy)
 end
