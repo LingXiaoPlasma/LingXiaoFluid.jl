@@ -233,22 +233,51 @@ function compute_totals(solver::FluidSolver{Eq}) where {Eq}
 end
 
 """
-    write_plotfile(solver::FluidSolver{Eq}, dirname::AbstractString)
+    write_plotfile(solver::FluidSolver{Eq}, dirname::AbstractString; hdf5::Bool = false)
 
-Write an AMReX single-level or multi-level plotfile for `state_new`.
+Write an AMReX single-level or multi-level plotfile (native or HDF5) for `state_new`.
 """
-function AMReX.write_plotfile(solver::FluidSolver{Eq}, dirname::AbstractString) where {Eq}
+function AMReX.write_plotfile(solver::FluidSolver{Eq}, dirname::AbstractString; hdf5::Bool = false) where {Eq}
+    nlev = n_levels(solver.grid)
     vnames = collect(String, var_names(Eq))
-    AMReX.write_plotfile(String(dirname), solver.state_new, solver.grid; varnames = vnames, time = solver.time, step = solver.step)
+    geoms = [AMReX.geometry(solver.grid, l) for l in 0:(nlev - 1)]
+    rrs = [Int(AMReX.ref_ratio_tuple(solver.grid, l)[1]) for l in 0:max(-1, nlev - 2)]
+    if hdf5
+        LingXiaoIO.write_amrex_plotfile_hdf5(
+            String(dirname), solver.state_new, geoms;
+            varnames = vnames, time = solver.time, step = solver.step, ref_ratios = rrs,
+        )
+    else
+        LingXiaoIO.write_amrex_plotfile(
+            String(dirname), solver.state_new, geoms;
+            varnames = vnames, time = solver.time, step = solver.step, ref_ratios = rrs,
+        )
+    end
     return dirname
 end
 
 """
-    write_idl_out(solver::FluidSolver{Eq}, filename::AbstractString; lev::Int=0)
+    write_idl_out(
+        solver::FluidSolver{Eq},
+        filename::AbstractString;
+        lev::Int = 0,
+        format::Symbol = :ascii,
+        plot_min = nothing,
+        plot_max = nothing,
+        params::AbstractVector{<:Pair{<:AbstractString, <:Real}} = Pair{String, Float64}[],
+    )
 
-Write a BATS-R-US / FLX ASCII IDL `.out` file for level `lev` (readable by `Batsrus.jl` and `flekspy`).
+Write a BATS-R-US / FLX IDL `.out` file for level `lev` (readable by `Batsrus.jl` and `flekspy`).
 """
-function write_idl_out(solver::FluidSolver{Eq}, filename::AbstractString; lev::Int = 0) where {Eq}
+function write_idl_out(
+        solver::FluidSolver{Eq},
+        filename::AbstractString;
+        lev::Int = 0,
+        format::Symbol = :ascii,
+        plot_min = nothing,
+        plot_max = nothing,
+        params::AbstractVector{<:Pair{<:AbstractString, <:Real}} = Pair{String, Float64}[],
+    ) where {Eq}
     vnames = collect(String, var_names(Eq))
     LingXiaoIO.write_amrex_swmf_out(
         String(filename),
@@ -258,8 +287,133 @@ function write_idl_out(solver::FluidSolver{Eq}, filename::AbstractString; lev::I
         step = solver.step,
         time = solver.time,
         active_dims = solver.grid.ndim,
-        format = :ascii,
+        format = format,
         headline = "LingXiaoFluid.jl $(eq_name(Eq))",
+        params = params,
+        plot_min = plot_min,
+        plot_max = plot_max,
     )
     return filename
+end
+
+"""
+    save_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString) -> String
+
+Save a rank-independent AMReX restart checkpoint of `solver` into directory `dir` using
+`LingXiaoIO.save_amr_hierarchy` and `LingXiaoIO.write_level_mfs!`.
+"""
+function save_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString)::String where {Eq}
+    d = String(dir)
+    nlev = n_levels(solver.grid)
+    LingXiaoIO.save_amr_hierarchy(d, solver.grid.amr; n_levels = nlev)
+    LingXiaoIO.write_level_mfs!(d, solver.state_new, "state_new")
+    LingXiaoIO.write_level_mfs!(d, solver.state_old, "state_old")
+
+    if AMReX.parallel_ioprocessor()
+        hdr = joinpath(d, "Header")
+        tmp = joinpath(d, ".tmp_Header_$(getpid())_$(time_ns())")
+        try
+            open(tmp, "w") do io
+                println(io, "eq_name = ", eq_name(Eq))
+                println(io, "time = ", repr(solver.time))
+                println(io, "dt = ", repr(solver.dt))
+                println(io, "step = ", solver.step)
+                println(io, "n_levels = ", nlev)
+                println(io, "time_new = ", join([repr(t) for t in solver.time_new], ","))
+                println(io, "time_old = ", join([repr(t) for t in solver.time_old], ","))
+            end
+            mv(tmp, hdr; force = true)
+        catch
+            rm(tmp; force = true)
+            rethrow()
+        end
+    end
+    AMReX.parallel_barrier()
+    return d
+end
+
+"""
+    load_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString) -> solver
+
+Restore `solver` hierarchy, MultiFab states, ghost cells, and time metadata from a checkpoint
+written by [`save_checkpoint!`](@ref). Supports restarting on a different MPI rank count.
+"""
+function load_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString) where {Eq}
+    d = String(dir)
+    hdr = joinpath(d, "Header")
+    isfile(hdr) || throw(ArgumentError("Checkpoint header not found: $hdr"))
+
+    meta = Dict{String, String}()
+    for line in eachline(hdr)
+        s = strip(line)
+        isempty(s) && continue
+        parts = split(s, '='; limit = 2)
+        length(parts) == 2 && (meta[strip(parts[1])] = strip(parts[2]))
+    end
+
+    expected_eq = eq_name(Eq)
+    got_eq = get(meta, "eq_name", "")
+    got_eq == expected_eq || throw(ArgumentError("Checkpoint eq_name=$got_eq does not match $expected_eq"))
+
+    nlev = LingXiaoIO.restore_amr_hierarchy!(solver.grid.amr, d)
+    expected_nlev = parse(Int, meta["n_levels"])
+    nlev == expected_nlev || throw(ArgumentError("Restored n_levels=$nlev does not match Header n_levels=$expected_nlev"))
+
+    invalidate_scratch_pool!(solver.scratch_pool)
+    rebuild_status_masks!(solver.grid)
+
+    nv = nvar(Eq)
+    nfc = nface_comp(solver.phys)
+    ng = solver.grid.config.n_ghost
+
+    new_state = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
+    new_old = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
+    new_fluxes = Vector{NTuple{3, AMReX.JlMultiFabAllocated}}(undef, nlev)
+    new_regs = AMReX.JlYAFluxRegisterAllocated[]
+
+    for lev in 0:(nlev - 1)
+        new_state[lev + 1] = allocate_cell_mf(solver.grid, lev, nv, ng)
+        new_old[lev + 1] = allocate_cell_mf(solver.grid, lev, nv, ng)
+        new_fluxes[lev + 1] = (
+            allocate_face_mf(solver.grid, lev, 1, nfc, 0),
+            allocate_face_mf(solver.grid, lev, 2, nfc, 0),
+            allocate_face_mf(solver.grid, lev, 3, nfc, 0),
+        )
+    end
+    for lev in 1:(nlev - 1)
+        push!(new_regs, AMReX.YAFluxRegister(solver.grid.amr, lev, nflux(Eq)))
+    end
+
+    solver.state_new = new_state
+    solver.state_old = new_old
+    solver.fluxes = new_fluxes
+    solver.flux_regs = new_regs
+
+    LingXiaoIO.read_level_mfs!(solver.state_new, d, "state_new")
+    LingXiaoIO.read_level_mfs!(solver.state_old, d, "state_old")
+
+    solver.time = parse(Float64, meta["time"])
+    solver.dt = parse(Float64, meta["dt"])
+    solver.step = parse(Int, meta["step"])
+    resize!(solver.time_new, nlev)
+    resize!(solver.time_old, nlev)
+    if haskey(meta, "time_new")
+        vals = [parse(Float64, strip(x)) for x in split(meta["time_new"], ",") if !isempty(strip(x))]
+        for i in 1:min(length(vals), nlev)
+            solver.time_new[i] = vals[i]
+        end
+    else
+        fill!(solver.time_new, solver.time)
+    end
+    if haskey(meta, "time_old")
+        vals = [parse(Float64, strip(x)) for x in split(meta["time_old"], ",") if !isempty(strip(x))]
+        for i in 1:min(length(vals), nlev)
+            solver.time_old[i] = vals[i]
+        end
+    else
+        fill!(solver.time_old, solver.time)
+    end
+
+    fill_ghost_cells!(solver, solver.time)
+    return solver
 end

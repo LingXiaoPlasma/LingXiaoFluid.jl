@@ -100,7 +100,7 @@ export SixMomentShockTubeIC, TenMomentShockTubeIC, TenMomentGemReconnectIC
 export FluidSolver, init_state!, fill_ghost_cells!, compute_fluxes!, replace_coarse_fluxes!
 export update_cells!, average_down!, after_step!, compute_dt, advance!, step!, run!
 export regrid!, advance_subcycled!
-export compute_totals, write_plotfile, write_idl_out
+export compute_totals, write_plotfile, write_idl_out, save_checkpoint!, load_checkpoint!
 
 export SolarWindTable, read_solar_wind_file
 export sample_point, compute_ground_mag, trace_field_line

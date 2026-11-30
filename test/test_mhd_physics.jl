@@ -120,6 +120,54 @@
             write_plotfile(solver, plt_path)
             @test isdir(plt_path)
             @test isfile(joinpath(plt_path, "Header"))
+
+            plt_h5 = joinpath(dir, "plt_h5_00004")
+            write_plotfile(solver, plt_h5; hdf5 = true)
+            @test isfile(plt_h5 * ".h5") || isdir(plt_h5) || isfile(plt_h5)
+
+            # 2-level AMR checkpoint/restart exact continuation test
+            amr_gcfg = GridConfig(
+                n_cells = (16, 16, 1),
+                prob_lo = (0.0, 0.0, 0.0),
+                prob_hi = (1.0, 1.0, 1.0),
+                is_periodic = (true, true, true),
+                max_level = 1,
+                max_grid_size = 8,
+                blocking_factor = 4,
+            )
+            rshape = BoxShape((0.25, 0.25, -1.0), (0.75, 0.75, 1.0))
+            g_ref = FluidGrid(amr_gcfg; refine_shapes = AbstractGeoShape[rshape])
+            s_ref = FluidSolver(g_ref, MhdPhysics(MhdEq); solver_cfg = scfg)
+            init_state!(s_ref, OrszagTangIC())
+            for _ in 1:4
+                step!(s_ref; dt = 0.002)
+            end
+            tot_ref = compute_totals(s_ref)
+
+            g1 = FluidGrid(amr_gcfg; refine_shapes = AbstractGeoShape[rshape])
+            s1 = FluidSolver(g1, MhdPhysics(MhdEq); solver_cfg = scfg)
+            init_state!(s1, OrszagTangIC())
+            for _ in 1:2
+                step!(s1; dt = 0.002)
+            end
+            chk_dir = joinpath(dir, "fluid_amr_chk")
+            save_checkpoint!(s1, chk_dir)
+            @test isfile(joinpath(chk_dir, "Header"))
+            @test isfile(joinpath(chk_dir, "AMRHierarchy"))
+
+            g2 = FluidGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true), max_level = 1, max_grid_size = 8, blocking_factor = 4))
+            s2 = FluidSolver(g2, MhdPhysics(MhdEq); solver_cfg = scfg)
+            load_checkpoint!(s2, chk_dir)
+            @test n_levels(s2.grid) == n_levels(s1.grid)
+            for _ in 1:2
+                step!(s2; dt = 0.002)
+            end
+            tot_rst = compute_totals(s2)
+            @test isapprox(tot_rst.mass, tot_ref.mass; rtol = 1.0e-13)
+            @test isapprox(tot_rst.total_energy, tot_ref.total_energy; rtol = 1.0e-13)
+            @test isapprox(tot_rst.b_energy, tot_ref.b_energy; rtol = 1.0e-13)
+            @test s2.step == s_ref.step
+            @test isapprox(s2.time, s_ref.time; atol = 1.0e-14)
         end
     end
 
