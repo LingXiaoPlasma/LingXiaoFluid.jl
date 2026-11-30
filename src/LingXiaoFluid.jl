@@ -15,7 +15,7 @@ using Exosphere: Exosphere
 using IonosphereElectrodynamics: AbstractIonosphereFieldModel, DipoleFieldModel, IonosphereSolver,
     eval_B0, eval_ionosphere_u_exb, ionosphere_field_view, map_fac_sample_point, solve_ionosphere!
 using Krylov: Krylov
-using LinearAlgebra: norm
+using LinearAlgebra: I, issuccess, lu, mul!, norm
 using LinearOperators: LinearOperator
 using LingXiaoBase: AbstractAMReXGrid, AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
     AbstractPlasmaUnits, AbstractTimedObject, AbstractUnitSystem, Bit, BoxShape, LingXiaoBase,
@@ -54,6 +54,7 @@ include("physics_sixmoment.jl")
 include("physics_tenmoment.jl")
 include("planet.jl")
 include("diagnostics.jl")
+include("resistive_hall.jl")
 include("semi_implicit.jl")
 include("implicit.jl")
 include("param_reader.jl")
@@ -96,6 +97,7 @@ export AbstractFluxScheme, RusanovFlux, LindeFlux, SokolovFlux, HlldFlux
 export make_flux_scheme, hll_combine
 
 export AbstractPhysics, StageInfo, ScalarPhysics, MhdPhysics, MultiIonPhysics
+export AbstractResistivityModel, UniformResistivity, SpitzerResistivity, AnomalousResistivity, eval_resistivity
 export FiveMomentPhysics, SixMomentPhysics, TenMomentPhysics
 export nface_comp, icmax, has_b0, eval_b0, cons_to_prim, prim_to_cons_state
 export fast_speed, physical_flux, face_flux, update_cell, after_step_cell

@@ -37,6 +37,9 @@ mutable struct FluidSolver{
     face_B_old::Vector{NTuple{3, AMReX.JlMultiFabAllocated}}
     edge_E::Vector{NTuple{3, AMReX.JlMultiFabAllocated}}
     edge_flux_regs::Vector{AMReX.JlEdgeFluxRegisterAllocated}
+    # BDF2 multi-step previous-step state storage (allocated lazily only when use_bdf2=true)
+    state_prev::Vector{AMReX.JlMultiFabAllocated}
+    dt_prev::Float64
     scratch_pool::ScratchMultiFabPool
     # Time bookkeeping
     time::Float64
@@ -133,7 +136,8 @@ function FluidSolver(
     return FluidSolver{Eq, typeof(lim), typeof(flx), Phys, U, typeof(vary_bc_fn)}(
         grid, phys, lim, flx, solver_cfg, amr_cfg, bc_cfg, units, vary_bc_fn,
         state_new, state_old, fluxes, flux_regs,
-        face_B, face_B_old, edge_E, edge_flux_regs, ScratchMultiFabPool(),
+        face_B, face_B_old, edge_E, edge_flux_regs,
+        AMReX.JlMultiFabAllocated[], 0.0, ScratchMultiFabPool(),
         0.0, 0.0, 0, zeros(Float64, nlev), zeros(Float64, nlev),
         0, 0.0, zeros(Float64, nv), _TileEntry[], Int[], Float64[],
         ionosphere, exosphere,
@@ -177,6 +181,10 @@ function init_state!(solver::FluidSolver{Eq}, ic_fn; is_primitive::Bool = true) 
     if solver.solver_cfg.use_ct
         finalize_ct_init!(solver)
     end
+    if !isempty(solver.state_prev)
+        empty!(solver.state_prev)
+    end
+    solver.dt_prev = 0.0
     average_down!(solver)
     fill_ghost_cells!(solver, solver.time)
     solver.dt = compute_dt(solver)
@@ -461,6 +469,10 @@ function _compute_fluxes_level_typed!(
     _compute_fluxes_dir_level!(solver, u_mf, fx_mf, plo, dx, lim_use, beta, nv, nfc, Val(1))
     _compute_fluxes_dir_level!(solver, u_mf, fy_mf, plo, dx, lim_use, beta, nv, nfc, Val(2))
     _compute_fluxes_dir_level!(solver, u_mf, fz_mf, plo, dx, lim_use, beta, nv, nfc, Val(3))
+    if Eq <: AbstractSingleFluidMhd &&
+            (phys_uses_nonideal(solver.phys, solver.solver_cfg.use_semi_implicit))
+        add_hall_resistive_fluxes_level!(solver, lev)
+    end
     return nothing
 end
 
@@ -939,30 +951,68 @@ end
     )::Float64 where {Eq, NV}
     w = cons_to_prim(phys, uc)
     b0 = has_b0(phys) ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
+    bmag_hall = 0.0
+    if phys.use_hall
+        fbx = w[iBx(Eq)] + b0[1]; fby = w[iBy(Eq)] + b0[2]; fbz = w[iBz(Eq)] + b0[3]
+        bmag_hall = phys.hall_factor * sqrt(fbx * fbx + fby * fby + fbz * fbz) / max(1.0e-30, w[iRho(Eq)])
+    end
     rate = 0.0
     if active[1]
-        c = abs(w[iRhoUx(Eq)]) + fast_speed(phys, w, 1, b0)
+        c = abs(w[iRhoUx(Eq)]) + fast_speed(phys, w, 1, b0) + bmag_hall * (π * inv_dx[1])
         use_hyp(Eq) && phys.use_hyp && (c = max(c, phys.speed_hyp))
         rate += c * inv_dx[1]
     end
     if active[2]
-        c = abs(w[iRhoUy(Eq)]) + fast_speed(phys, w, 2, b0)
+        c = abs(w[iRhoUy(Eq)]) + fast_speed(phys, w, 2, b0) + bmag_hall * (π * inv_dx[2])
         use_hyp(Eq) && phys.use_hyp && (c = max(c, phys.speed_hyp))
         rate += c * inv_dx[2]
     end
     if active[3]
-        c = abs(w[iRhoUz(Eq)]) + fast_speed(phys, w, 3, b0)
+        c = abs(w[iRhoUz(Eq)]) + fast_speed(phys, w, 3, b0) + bmag_hall * (π * inv_dx[3])
         use_hyp(Eq) && phys.use_hyp && (c = max(c, phys.speed_hyp))
         rate += c * inv_dx[3]
     end
     return rate
 end
 
-function compute_dt(solver::FluidSolver)::Float64
+@noinline function _max_resistivity_level(solver::FluidSolver{Eq}, lev::Int, rmodel)::Float64 where {Eq}
+    rmodel isa UniformResistivity && return rmodel.eta0
+    u_mf = solver.state_new[lev + 1]
+    cs_mf = solver.grid.cell_status[lev + 1]
+    irho = iRho(Eq)
+    ip = iP(Eq)
+    max_e = Ref(0.0)
+    AMReX.each_fab(u_mf; tiling = false) do mfi, vbx, u_arr
+        cs_arr = AMReX.iarray4(cs_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        e_l = 0.0
+        @inbounds for k in rz, j in ry, i in rx
+            Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
+            ee = max_resistivity_estimate(rmodel, u_arr[i, j, k, irho], u_arr[i, j, k, ip])
+            ee > e_l && (e_l = ee)
+        end
+        e_l > max_e[] && (max_e[] = e_l)
+    end
+    return AMReX.parallel_reduce_max_real(max_e[])
+end
+
+function compute_dt(solver::FluidSolver{Eq})::Float64 where {Eq}
     @timeit solver.timer "compute_dt" begin
         dt_min = 1.0e30
+        check_res_cfl = (Eq <: AbstractSingleFluidMhd) && !solver.solver_cfg.use_semi_implicit &&
+            has_resistivity(solver.phys.resistivity_model)
+        active = solver.grid.active_dirs
         for lev in 0:(n_levels(solver.grid) - 1)
             dt_l = compute_level_dt(solver, lev)
+            if check_res_cfl
+                inv_dx = AMReX.inv_cell_size(solver.grid, lev)
+                inv_dx2_sum = (active[1] ? inv_dx[1]^2 : 0.0) + (active[2] ? inv_dx[2]^2 : 0.0) + (active[3] ? inv_dx[3]^2 : 0.0)
+                eta_max_l = _max_resistivity_level(solver, lev, solver.phys.resistivity_model)
+                if eta_max_l > 0.0 && inv_dx2_sum > 0.0
+                    dt_res = 0.5 * solver.solver_cfg.cfl / (eta_max_l * inv_dx2_sum)
+                    dt_res < dt_l && (dt_l = dt_res)
+                end
+            end
             dt_l < dt_min && (dt_min = dt_l)
         end
         return dt_min

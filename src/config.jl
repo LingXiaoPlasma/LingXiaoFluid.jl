@@ -130,11 +130,13 @@ Base.@kwdef struct SolverConfig
     use_ct::Bool = false
     # Semi-implicit & Implicit options (Phase 3)
     use_semi_implicit::Bool = false
+    semi_impl_solver::Symbol = :gmres
     semi_impl_coeff::Float64 = 1.0
     semi_tol::Float64 = 1.0e-3
     semi_max_iter::Int = 100
     use_implicit::Bool = false
     use_part_implicit::Bool = false
+    implicit_fn::Any = nothing
     use_bdf2::Bool = false
     use_newton::Bool = false
     max_iter_newton::Int = 1

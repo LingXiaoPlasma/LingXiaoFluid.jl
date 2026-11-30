@@ -2,6 +2,73 @@
 # Supports MhdEq, MhdHypEq, MhdPeEq, MhdHypPeEq, MhdAnisoPEq, and MhdMultiSpeciesEq{NS}.
 
 """
+    AbstractResistivityModel
+
+Abstract supertype for single-fluid MHD resistivity closures `η(ρ, P, |J|)`.
+"""
+abstract type AbstractResistivityModel end
+
+"""
+    UniformResistivity(eta0=0.0)
+
+Spatially constant resistivity `η = eta0`.
+"""
+struct UniformResistivity <: AbstractResistivityModel
+    eta0::Float64
+end
+UniformResistivity(; eta0::Float64 = 0.0) = UniformResistivity(eta0)
+
+"""
+    SpitzerResistivity(eta0=1e-3, T_floor=1e-4, eta_max=1.0)
+
+Spitzer temperature-dependent resistivity `η = min(eta_max, eta0 * max(T, T_floor)^(-3/2))`
+where `T = P / ρ` in normalized plasma units.
+"""
+struct SpitzerResistivity <: AbstractResistivityModel
+    eta0::Float64
+    T_floor::Float64
+    eta_max::Float64
+end
+SpitzerResistivity(; eta0::Float64 = 1.0e-3, T_floor::Float64 = 1.0e-4, eta_max::Float64 = 1.0) =
+    SpitzerResistivity(eta0, T_floor, eta_max)
+
+"""
+    AnomalousResistivity(eta0=0.0, eta_anom=1e-2, j_crit=1.0)
+
+Current-driven anomalous resistivity `η = eta0 + eta_anom * max(0.0, |J| / j_crit - 1.0)`
+for reconnection current sheets above threshold `j_crit`.
+"""
+struct AnomalousResistivity <: AbstractResistivityModel
+    eta0::Float64
+    eta_anom::Float64
+    j_crit::Float64
+end
+AnomalousResistivity(; eta0::Float64 = 0.0, eta_anom::Float64 = 1.0e-2, j_crit::Float64 = 1.0) =
+    AnomalousResistivity(eta0, eta_anom, j_crit)
+
+@inline has_resistivity(m::UniformResistivity)::Bool = m.eta0 > 0.0
+@inline has_resistivity(m::SpitzerResistivity)::Bool = m.eta0 > 0.0
+@inline has_resistivity(m::AnomalousResistivity)::Bool = m.eta0 > 0.0 || m.eta_anom > 0.0
+
+@inline eval_resistivity(m::UniformResistivity, ::Float64, ::Float64, ::Float64)::Float64 = m.eta0
+
+@inline function eval_resistivity(m::SpitzerResistivity, rho::Float64, p::Float64, ::Float64)::Float64
+    m.eta0 <= 0.0 && return 0.0
+    T = max(m.T_floor, p / max(1.0e-30, rho))
+    return min(m.eta_max, m.eta0 * T^(-1.5))
+end
+
+@inline function eval_resistivity(m::AnomalousResistivity, ::Float64, ::Float64, jmag::Float64)::Float64
+    return m.eta0 + m.eta_anom * max(0.0, jmag / max(1.0e-30, m.j_crit) - 1.0)
+end
+
+@inline max_resistivity_estimate(m::UniformResistivity, ::Float64, ::Float64)::Float64 = m.eta0
+@inline max_resistivity_estimate(m::SpitzerResistivity, rho::Float64, p::Float64)::Float64 =
+    eval_resistivity(m, rho, p, 0.0)
+@inline max_resistivity_estimate(m::AnomalousResistivity, ::Float64, ::Float64)::Float64 =
+    m.eta0 + m.eta_anom
+
+"""
     MhdPhysics{Eq<:AbstractSingleFluidMhd}
 
 Single-fluid MHD physics configuration and device-equivalent pure Julia kernels for:
@@ -15,7 +82,7 @@ Single-fluid MHD physics configuration and device-equivalent pure Julia kernels 
 State vector stores `(Rho, [Sp...], Mx, My, Mz, Bx1, By1, Bz1, [Hyp], [Pe], [Ppar], P)` with
 pressures (not total energy) in the state array, matching BATS-R-US / C++ LingXiaoFluid.
 """
-struct MhdPhysics{Eq <: AbstractSingleFluidMhd, NV, UseB0, BF <: Union{Nothing, AbstractMagneticField}} <: AbstractPhysics{Eq}
+struct MhdPhysics{Eq <: AbstractSingleFluidMhd, NV, UseB0, BF <: Union{Nothing, AbstractMagneticField}, RM <: AbstractResistivityModel} <: AbstractPhysics{Eq}
     gamma::Float64
     gamma_m1::Float64
     inv_gamma_m1::Float64
@@ -45,6 +112,7 @@ struct MhdPhysics{Eq <: AbstractSingleFluidMhd, NV, UseB0, BF <: Union{Nothing, 
     tau_aniso::Float64
     # Resistivity & Hall (explicit / semi-implicit)
     eta_resist::Float64
+    resistivity_model::RM
     use_hall::Bool
     hall_factor::Float64
     # Floors & positivity repair
@@ -82,6 +150,7 @@ function MhdPhysics(
         c_light::Float64 = 1.0e4,
         tau_aniso::Float64 = -1.0,
         eta_resist::Float64 = 0.0,
+        resistivity_model::Union{Nothing, AbstractResistivityModel} = nothing,
         use_hall::Bool = false,
         hall_factor::Float64 = 1.0,
         rho_min::Float64 = -1.0,
@@ -102,7 +171,9 @@ function MhdPhysics(
     c2 = c_eff * c_eff
     inv_c2 = (use_boris || use_boris_simple) ? (1.0 / c2) : 0.0
     effective_use_b0 = use_b0 || (b0_field !== nothing)
-    return MhdPhysics{Eq, nv, effective_use_b0, BF}(
+    rmodel = resistivity_model === nothing ? UniformResistivity(eta_resist) : resistivity_model
+    eta_eff = rmodel isa AnomalousResistivity ? rmodel.eta0 : rmodel.eta0
+    return MhdPhysics{Eq, nv, effective_use_b0, BF, typeof(rmodel)}(
         gamma, gamma - 1.0, 1.0 / (gamma - 1.0),
         gamma_e, gamma_e - 1.0, 1.0 / (gamma_e - 1.0),
         use_hyp && LingXiaoFluid.use_hyp(Eq), speed_hyp, hyp_decay,
@@ -110,7 +181,7 @@ function MhdPhysics(
         use_non_conservative, use_electron_entropy && use_pe(Eq),
         use_electron_energy && use_pe(Eq), electron_per_mass,
         use_boris, use_boris_simple, c_light_factor, inv_c2, c2,
-        tau_aniso, eta_resist, use_hall, hall_factor,
+        tau_aniso, eta_eff, rmodel, use_hall, hall_factor,
         rho_min, p_min, pe_min, use_fofc_repair,
         effective_use_b0, dipole_center, dipole_moment, bs, sw, b0_field,
     )

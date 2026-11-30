@@ -237,6 +237,10 @@ function regrid!(solver::FluidSolver{Eq}, time::Float64) where {Eq}
         solver.face_B_old = new_face_B_old
         solver.edge_E = new_edge_E
         solver.edge_flux_regs = new_edge_regs
+        if !isempty(solver.state_prev)
+            empty!(solver.state_prev)
+        end
+        solver.dt_prev = 0.0
         resize!(solver.time_new, new_nlev)
         resize!(solver.time_old, new_nlev)
         fill!(solver.time_new, time)
