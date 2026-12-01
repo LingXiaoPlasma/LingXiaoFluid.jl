@@ -31,6 +31,7 @@ const TEST_SUITES = [
     ("sixmoment", "test_sixmoment.jl", ["sixmoment", "6moment", "aniso"]),
     ("tenmoment", "test_tenmoment.jl", ["tenmoment", "10moment", "gkeyll"]),
     ("space_weather", "test_space_weather.jl", ["space_weather", "ionosphere", "exosphere"]),
+    ("gpu_backend", "test_gpu_backend.jl", ["gpu", "cuda"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})

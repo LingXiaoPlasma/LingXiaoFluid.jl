@@ -21,6 +21,7 @@ mutable struct FluidGrid <: AbstractAMReXGrid{3}
     is_fake_2d::Bool
     ndim::Int
     active_dirs::NTuple{3, Bool}
+    is_gpu::Bool
     refine_shapes::Vector{AbstractGeoShape}
 end
 
@@ -61,7 +62,7 @@ function FluidGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Ab
     geoms = cache_level_geometries(amr)
     dlo, dhi = _cache_domain_bounds(geoms)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    grid = FluidGrid(cfg, amr, geoms, dlo, dhi, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
+    grid = FluidGrid(cfg, amr, geoms, dlo, dhi, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, AMReX.is_gpu_build(), copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
@@ -76,10 +77,14 @@ function FluidGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes
     geoms = cache_level_geometries(amr)
     dlo, dhi = _cache_domain_bounds(geoms)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    grid = FluidGrid(cfg, amr, geoms, dlo, dhi, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, copy(refine_shapes))
+    grid = FluidGrid(cfg, amr, geoms, dlo, dhi, cell_status, is_fake_1d, is_fake_2d, ndim, active_dirs, AMReX.is_gpu_build(), copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
+
+@inline _is_gpu(g::FluidGrid)::Bool = g.is_gpu
+@inline _is_gpu_mf(mf::Union{AMReX.JlMultiFab, AMReX.JliMultiFab})::Bool =
+    AMReX.is_gpu_build() && !AMReX.is_host_accessible(mf)
 
 function _register_static_refine_shapes!(amr::AMReX.JlAmrCore, shapes::Vector{AbstractGeoShape})
     for s in shapes

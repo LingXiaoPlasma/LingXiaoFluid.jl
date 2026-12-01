@@ -71,15 +71,17 @@
         # WenoZ5 5th-order smooth spatial convergence on 1D periodic scalar advection
         errs = Float64[]
         for N in (16, 32)
-            g = FluidGrid(GridConfig(
-                n_cells = (N, 1, 1),
-                prob_lo = (0.0, 0.0, 0.0),
-                prob_hi = (1.0, 1.0, 1.0),
-                is_periodic = (true, true, true),
-                n_ghost = 3,
-                max_grid_size = N,
-                blocking_factor = 4,
-            ))
+            g = FluidGrid(
+                GridConfig(
+                    n_cells = (N, 1, 1),
+                    prob_lo = (0.0, 0.0, 0.0),
+                    prob_hi = (1.0, 1.0, 1.0),
+                    is_periodic = (true, true, true),
+                    n_ghost = 3,
+                    max_grid_size = N,
+                    blocking_factor = 4,
+                )
+            )
             scfg = SolverConfig(
                 n_order = 2, limiter = LIMITER_WENOZ5,
                 n_stage = 3, is_half_step = false, is_time_accurate = true,

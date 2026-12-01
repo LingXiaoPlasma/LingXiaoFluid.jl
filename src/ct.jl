@@ -11,6 +11,9 @@ and extrapolate physical non-periodic outer domain boundaries (0th-order clamp).
 function fill_face_B_ghosts_ct!(
         face_B::NTuple{3, AMReX.JlMultiFab}, grid::FluidGrid, lev::Int,
     )
+    if grid.is_gpu
+        return _gpu_fill_face_B_ghosts_ct!(face_B, grid, lev)
+    end
     geom = AMReX.geometry(grid, lev)
     dlo = grid.domain_lo[lev + 1]
     dhi = grid.domain_hi[lev + 1]
@@ -51,7 +54,13 @@ function init_ct_face_B_from_ic!(
     iby = iBy(Eq)
     ibz = iBz(Eq)
 
-    AMReX.each_fab(fb[1]; tiling = false) do _, vbx, arr
+    targets = solver.grid.is_gpu ? (
+            AMReX.pinned_multifab(fb[1]),
+            AMReX.pinned_multifab(fb[2]),
+            AMReX.pinned_multifab(fb[3]),
+        ) : fb
+
+    AMReX.each_fab(targets[1]; tiling = false) do _, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
         @inbounds for k in rz, j in ry, i in rx
             xf = plo[1] + i * dx[1]
@@ -60,7 +69,7 @@ function init_ct_face_B_from_ic!(
             arr[i, j, k, 1] = Float64(ic_fn(xf, yc, zc)[ibx])
         end
     end
-    AMReX.each_fab(fb[2]; tiling = false) do _, vbx, arr
+    AMReX.each_fab(targets[2]; tiling = false) do _, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
         @inbounds for k in rz, j in ry, i in rx
             xc = plo[1] + (i + 0.5) * dx[1]
@@ -69,13 +78,18 @@ function init_ct_face_B_from_ic!(
             arr[i, j, k, 1] = Float64(ic_fn(xc, yf, zc)[iby])
         end
     end
-    AMReX.each_fab(fb[3]; tiling = false) do _, vbx, arr
+    AMReX.each_fab(targets[3]; tiling = false) do _, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
         @inbounds for k in rz, j in ry, i in rx
             xc = plo[1] + (i + 0.5) * dx[1]
             yc = plo[2] + (j + 0.5) * dx[2]
             zf = plo[3] + k * dx[3]
             arr[i, j, k, 1] = Float64(ic_fn(xc, yc, zf)[ibz])
+        end
+    end
+    if solver.grid.is_gpu
+        for d in 1:3
+            AMReX.copy_mf_to_device!(fb[d], targets[d]; nghost = 0)
         end
     end
     return nothing
@@ -117,8 +131,13 @@ function init_ct_from_potential!(solver::FluidSolver{Eq}, A_fn) where {Eq}
         dx = AMReX.cell_size(solver.grid, lev)
         inv_dx = (1.0 / dx[1], 1.0 / dx[2], 1.0 / dx[3])
         fb = solver.face_B[lev + 1]
+        targets = solver.grid.is_gpu ? (
+                AMReX.pinned_multifab(fb[1]),
+                AMReX.pinned_multifab(fb[2]),
+                AMReX.pinned_multifab(fb[3]),
+            ) : fb
 
-        AMReX.each_fab(fb[1]; tiling = false) do _, vbx, arr
+        AMReX.each_fab(targets[1]; tiling = false) do _, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
                 xf = plo[1] + i * dx[1]
@@ -129,7 +148,7 @@ function init_ct_from_potential!(solver::FluidSolver{Eq}, A_fn) where {Eq}
                 arr[i, j, k, 1] = dAz_dy - dAy_dz
             end
         end
-        AMReX.each_fab(fb[2]; tiling = false) do _, vbx, arr
+        AMReX.each_fab(targets[2]; tiling = false) do _, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
                 x0 = plo[1] + i * dx[1]; x1 = x0 + dx[1]; xc = x0 + 0.5 * dx[1]
@@ -140,7 +159,7 @@ function init_ct_from_potential!(solver::FluidSolver{Eq}, A_fn) where {Eq}
                 arr[i, j, k, 1] = dAx_dz - dAz_dx
             end
         end
-        AMReX.each_fab(fb[3]; tiling = false) do _, vbx, arr
+        AMReX.each_fab(targets[3]; tiling = false) do _, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
                 x0 = plo[1] + i * dx[1]; x1 = x0 + dx[1]; xc = x0 + 0.5 * dx[1]
@@ -149,6 +168,11 @@ function init_ct_from_potential!(solver::FluidSolver{Eq}, A_fn) where {Eq}
                 dAy_dx = ax1 ? (A_fn(x1, yc, zf)[2] - A_fn(x0, yc, zf)[2]) * inv_dx[1] : 0.0
                 dAx_dy = ax2 ? (A_fn(xc, y1, zf)[1] - A_fn(xc, y0, zf)[1]) * inv_dx[2] : 0.0
                 arr[i, j, k, 1] = dAy_dx - dAx_dy
+            end
+        end
+        if solver.grid.is_gpu
+            for d in 1:3
+                AMReX.copy_mf_to_device!(fb[d], targets[d]; nghost = 0)
             end
         end
     end
@@ -167,6 +191,9 @@ Return global max `|∇_h · B|` from staggered `face_B` on AMR level `lev`.
 """
 function compute_ct_divb(solver::FluidSolver, lev::Int)::Float64
     solver.solver_cfg.use_ct || throw(ArgumentError("compute_ct_divb requires SolverConfig(use_ct=true)"))
+    if solver.grid.is_gpu
+        return _gpu_compute_ct_divb(solver, lev)
+    end
     dx = AMReX.cell_size(solver.grid, lev)
     ix = solver.grid.active_dirs[1] ? (1.0 / dx[1]) : 0.0
     iy = solver.grid.active_dirs[2] ? (1.0 / dx[2]) : 0.0
@@ -182,8 +209,8 @@ function compute_ct_divb(solver::FluidSolver, lev::Int)::Float64
         @inbounds for k in rz, j in ry, i in rx
             db = abs(
                 (bx[i + 1, j, k, 1] - bx[i, j, k, 1]) * ix +
-                (by[i, j + 1, k, 1] - by[i, j, k, 1]) * iy +
-                (bz[i, j, k + 1, 1] - bz[i, j, k, 1]) * iz
+                    (by[i, j + 1, k, 1] - by[i, j, k, 1]) * iy +
+                    (bz[i, j, k + 1, 1] - bz[i, j, k, 1]) * iz
             )
             db > max_local && (max_local = db)
         end
@@ -213,6 +240,9 @@ extrapolate any remaining coarse-fine or physical-boundary ghost faces (marked `
 from their nearest valid interior neighbor.
 """
 function fill_flux_ghosts_ct!(solver::FluidSolver, lev::Int)
+    if solver.grid.is_gpu
+        return _gpu_fill_flux_ghosts_ct!(solver, lev)
+    end
     geom = AMReX.geometry(solver.grid, lev)
     nfc = nface_comp(solver.phys)
     flxs = solver.fluxes[lev + 1]
@@ -248,6 +278,9 @@ Compute edge-centered electric fields `E = -v × B` via Tóth (2000) / Balsara-S
 arithmetic flux-CT averaging from adjacent face fluxes on level `lev`.
 """
 function compute_ct_edge_E_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq}
+    if solver.grid.is_gpu
+        return _gpu_compute_ct_edge_E_level!(solver, lev)
+    end
     fx_mf, fy_mf, fz_mf = solver.fluxes[lev + 1]
     ex_mf, ey_mf, ez_mf = solver.edge_E[lev + 1]
     ax1, ax2, ax3 = solver.grid.active_dirs
@@ -302,6 +335,9 @@ matching the exact `StageInfo` RK stage combination weights of `update_cells_lev
 function update_ct_face_B_level!(
         solver::FluidSolver, lev::Int, dt_stage::Float64, stage::StageInfo,
     )
+    if solver.grid.is_gpu
+        return _gpu_update_ct_face_B_level!(solver, lev, dt_stage, stage)
+    end
     dx = AMReX.cell_size(solver.grid, lev)
     ix = solver.grid.active_dirs[1] ? (1.0 / dx[1]) : 0.0
     iy = solver.grid.active_dirs[2] ? (1.0 / dx[2]) : 0.0
@@ -323,7 +359,7 @@ function update_ct_face_B_level!(
         ez_arr = AMReX.array4(ez_mf, mfi)
         @inbounds for k in rz, j in ry, i in rx
             curl_ex = (ez_arr[i, j + 1, k, 1] - ez_arr[i, j, k, 1]) * iy -
-                      (ey_arr[i, j, k + 1, 1] - ey_arr[i, j, k, 1]) * iz
+                (ey_arr[i, j, k + 1, 1] - ey_arr[i, j, k, 1]) * iz
             b0 = bx0_arr[i, j, k, 1]
             bbase = add_old ? b0 : bx_arr[i, j, k, 1]
             btmp = bbase - dt_stage * curl_ex
@@ -338,7 +374,7 @@ function update_ct_face_B_level!(
         ez_arr = AMReX.array4(ez_mf, mfi)
         @inbounds for k in rz, j in ry, i in rx
             curl_ey = (ex_arr[i, j, k + 1, 1] - ex_arr[i, j, k, 1]) * iz -
-                      (ez_arr[i + 1, j, k, 1] - ez_arr[i, j, k, 1]) * ix
+                (ez_arr[i + 1, j, k, 1] - ez_arr[i, j, k, 1]) * ix
             b0 = by0_arr[i, j, k, 1]
             bbase = add_old ? b0 : by_arr[i, j, k, 1]
             btmp = bbase - dt_stage * curl_ey
@@ -353,7 +389,7 @@ function update_ct_face_B_level!(
         ey_arr = AMReX.array4(ey_mf, mfi)
         @inbounds for k in rz, j in ry, i in rx
             curl_ez = (ey_arr[i + 1, j, k, 1] - ey_arr[i, j, k, 1]) * ix -
-                      (ex_arr[i, j + 1, k, 1] - ex_arr[i, j, k, 1]) * iy
+                (ex_arr[i, j + 1, k, 1] - ex_arr[i, j, k, 1]) * iy
             b0 = bz0_arr[i, j, k, 1]
             bbase = add_old ? b0 : bz_arr[i, j, k, 1]
             btmp = bbase - dt_stage * curl_ez
@@ -370,6 +406,9 @@ Reconstruct cell-centered `Bx, By, Bz` on level `lev` from face averages of `fac
 without altering thermal pressure `P`.
 """
 function sync_cell_B_from_face_B_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq}
+    if solver.grid.is_gpu
+        return _gpu_sync_cell_B_from_face_B_level!(solver, lev)
+    end
     ibx = iBx(Eq)
     iby = iBy(Eq)
     ibz = iBz(Eq)

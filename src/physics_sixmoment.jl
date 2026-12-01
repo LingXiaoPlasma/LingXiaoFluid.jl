@@ -778,6 +778,13 @@ function correct_electron_fluid!(
     nv = nvar(Eq)
 
     fill_ghost_cells!(solver, solver.time)
+    if solver.grid.is_gpu
+        _gpu_correct_electron_fluid!(solver, correct_efield, electron_fluid)
+        average_down!(solver)
+        fill_ghost_cells!(solver, solver.time)
+        solver.dt = compute_dt(solver)
+        return solver
+    end
     for lev in 0:(n_levels(solver.grid) - 1)
         inv_dx = AMReX.inv_cell_size(solver.grid, lev)
         u_mf = solver.state_new[lev + 1]

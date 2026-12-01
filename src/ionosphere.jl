@@ -244,8 +244,15 @@ function extract_fac!(coupler::FluidIonosphereCoupler{FT}, solver::FluidSolver{E
         nz_dom = round(Int, (phi_hi[3] - plo[3]) / dx[3])
         u_mf = solver.state_new[lev + 1]
         AMReX.fill_boundary!(u_mf, AMReX.geometry(grid, lev))
+        u_host = if _is_gpu_mf(u_mf)
+            hmf = AMReX.pinned_multifab(u_mf)
+            AMReX.copy_mf_to_host!(hmf, u_mf; nghost = -1)
+            hmf
+        else
+            u_mf
+        end
 
-        AMReX.each_fab(u_mf) do _, vbx, arr
+        AMReX.each_fab(u_host) do _, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for idx in 1:npts
                 coupler.found_mask[idx] && continue
@@ -273,7 +280,9 @@ function extract_fac!(coupler::FluidIonosphereCoupler{FT}, solver::FluidSolver{E
                     bx1 = _trilin_scalar(arr, i0, j0, k0, i1, j1, k1, wx, wy, wz, ibx)
                     by1 = _trilin_scalar(arr, i0, j0, k0, i1, j1, k1, wx, wy, wz, iby)
                     bz1 = _trilin_scalar(arr, i0, j0, k0, i1, j1, k1, wx, wy, wz, ibz)
-                    b0 = has_b ? eval_b0(phys, x, y, z) : let b0s = eval_B0(coupler.field_model, (x, y, z)); (Float64(b0s[1]), Float64(b0s[2]), Float64(b0s[3])); end
+                    b0 = has_b ? eval_b0(phys, x, y, z) : let b0s = eval_B0(coupler.field_model, (x, y, z))
+                            (Float64(b0s[1]), Float64(b0s[2]), Float64(b0s[3]))
+                    end
                     bx = bx1 + b0[1]; by = by1 + b0[2]; bz = bz1 + b0[3]
                     bmag2 = bx * bx + by * by + bz * bz
 
@@ -395,6 +404,32 @@ function apply_ionosphere_body_bc!(
     body_w = _body_prim_state(phys)
     u_scl = coupler.u_scale
     u_max = coupler.u_max
+
+    if grid.is_gpu
+        mf_h = AMReX.pinned_multifab(mf)
+        cs_h = AMReX.pinned_imultifab(cs)
+        AMReX.copy_mf_to_host!(mf_h, mf; nghost = -1)
+        AMReX.copy_mf_to_host!(cs_h, cs; nghost = -1)
+        AMReX.each_fab(mf_h; tiling = false) do mfi, _, arr
+            sarr = AMReX.iarray4(cs_h, mfi)
+            ax, ay, az = axes(arr, 1), axes(arr, 2), axes(arr, 3)
+            @inbounds for k in az, j in ay, i in ax
+                if Bit.is_body(sarr[i, j, k, 1])
+                    xc, yc, zc = cell_center(plo, dx, i, j, k)
+                    pos = SVector{3, Float64}(xc, yc, zc)
+                    b0 = has_b ? SVector{3, Float64}(eval_b0(phys, xc, yc, zc)) : eval_B0(fm, pos)
+                    u_exb = eval_ionosphere_u_exb(iview, pos, b0; u_max = u_max, field_model = fm)
+                    u_code = SVector{3, Float64}(u_scl * u_exb[1], u_scl * u_exb[2], u_scl * u_exb[3])
+                    u_cons = _set_body_velocity_state(phys, body_w, u_code)
+                    for n in 1:nv
+                        arr[i, j, k, n] = u_cons[n]
+                    end
+                end
+            end
+        end
+        AMReX.copy_mf_to_device!(mf, mf_h; nghost = -1)
+        return nothing
+    end
 
     _each_fab(mf, use_threading, tile_buf; allow_tiling = false) do mfi, _, arr
         sarr = AMReX.iarray4(cs, mfi)

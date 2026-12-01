@@ -56,6 +56,9 @@ function extract_pic_coupling_state!(
         dst_B::AMReX.JlMultiFab, dst_moments::AMReX.JlMultiFab,
         solver::FluidSolver{Eq}, lev::Int,
     ) where {Eq <: AbstractSingleFluidMhd}
+    if solver.grid.is_gpu
+        return _gpu_extract_pic_coupling_state!(dst_B, dst_moments, solver, lev)
+    end
     src = solver.state_new[lev + 1]
     plo = AMReX.prob_lo(solver.grid, lev)
     dx = AMReX.cell_size(solver.grid, lev)
@@ -104,6 +107,9 @@ function inject_pic_feedback!(
         solver::FluidSolver{Eq}, src_B::AMReX.JlMultiFab,
         src_moments::AMReX.JlMultiFab, lev::Int; alpha::Real = 1.0,
     ) where {Eq <: AbstractSingleFluidMhd}
+    if solver.grid.is_gpu
+        return _gpu_inject_pic_feedback!(solver, src_B, src_moments, lev, Float64(alpha))
+    end
     dst = solver.state_new[lev + 1]
     cs = solver.grid.cell_status[lev + 1]
     plo = AMReX.prob_lo(solver.grid, lev)

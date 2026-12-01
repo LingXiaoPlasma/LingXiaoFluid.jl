@@ -112,13 +112,15 @@ using MagnetostaticsCore: MagnetostaticsCore
             ionosphere = coupler,
         )
         # Seed twisted B1 perturbation so ∇×B1 has non-zero J_parallel at r_fac = 2.5
-        init_state!(solver, (x, y, z) -> begin
-            r2 = x * x + y * y + z * z + 1.0
-            bx1 = -0.05 * y / r2
-            by1 = 0.05 * x / r2
-            bz1 = -0.05 + 0.02 * (x * z) / r2
-            SVector{8, Float64}(1.0, -0.5, 0.0, 0.0, bx1, by1, bz1, 0.1)
-        end)
+        init_state!(
+            solver, (x, y, z) -> begin
+                r2 = x * x + y * y + z * z + 1.0
+                bx1 = -0.05 * y / r2
+                by1 = 0.05 * x / r2
+                bz1 = -0.05 + 0.02 * (x * z) / r2
+                SVector{8, Float64}(1.0, -0.5, 0.0, 0.0, bx1, by1, bz1, 0.1)
+            end
+        )
 
         @test update_ionosphere!(coupler, solver; force = true)
         @test maximum(abs, isolver.jr_outward) > 0.0
@@ -193,11 +195,13 @@ end
     @test collect(eval_b0(phys_comp, 1.3, -0.4, 0.6)) ≈ collect(eval_b0(phys_legacy, 1.3, -0.4, 0.6)) .+ [0.0, 0.0, -0.1] atol = 1.0e-14
     @test _check_b0_alloc(phys_comp, 1.3, -0.4, 0.6) == 0
 
-    g = FluidGrid(GridConfig(
-        n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
-        is_periodic = (false, false, false), max_grid_size = 8,
-        use_body = true, body_radius = 1.0,
-    ))
+    g = FluidGrid(
+        GridConfig(
+            n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
+            is_periodic = (false, false, false), max_grid_size = 8,
+            use_body = true, body_radius = 1.0,
+        )
+    )
     sw = SVector{8, Float64}(1.0, -1.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.1)
     bs = SVector{8, Float64}(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2)
     phys_sim = MhdPhysics(MhdEq; b0_field = dip, use_boris_simple = true, c_light = 10.0, body_state = bs, solar_wind = sw)

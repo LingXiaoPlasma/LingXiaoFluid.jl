@@ -171,6 +171,7 @@ function _apply_resist_vec_update_fab!(
         ibx::Int, ip::Int, active::NTuple{3, Bool}, inv_dx::NTuple{3, Float64},
         gm1_dt::Float64, idx::Int,
     )::Int
+    # Pass 1: Ohmic heating from B^n before updating B (avoids in-place stencil race)
     @inbounds for k in rz, j in ry, i in rx
         if Bit.is_true_leaf(cs_arr[i, j, k, 1])
             dBz_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * inv_dx[2] : 0.0
@@ -183,11 +184,15 @@ function _apply_resist_vec_update_fab!(
             jy = dBx_dz - dBz_dx
             jz = dBy_dx - dBx_dy
             j2 = jx * jx + jy * jy + jz * jz
-
+            u_arr[i, j, k, ip] += gm1_dt * eta_arr[i, j, k, 1] * j2
+        end
+    end
+    # Pass 2: Apply magnetic diffusion increment ΔB₁
+    @inbounds for k in rz, j in ry, i in rx
+        if Bit.is_true_leaf(cs_arr[i, j, k, 1])
             u_arr[i, j, k, ibx] += sol_data[idx + 1]
             u_arr[i, j, k, ibx + 1] += sol_data[idx + 2]
             u_arr[i, j, k, ibx + 2] += sol_data[idx + 3]
-            u_arr[i, j, k, ip] += gm1_dt * eta_arr[i, j, k, 1] * j2
             idx += 3
         end
     end
@@ -195,6 +200,9 @@ function _apply_resist_vec_update_fab!(
 end
 
 function _semi_implicit_gmres!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <: AbstractSingleFluidMhd}
+    if solver.grid.is_gpu
+        return _gpu_semi_implicit_gmres!(solver, dt)
+    end
     theta = solver.solver_cfg.semi_impl_coeff
     tol = solver.solver_cfg.semi_tol
     max_iter = solver.solver_cfg.semi_max_iter
@@ -302,6 +310,9 @@ function _semi_implicit_gmres!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <
 end
 
 function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <: AbstractSingleFluidMhd}
+    if solver.grid.is_gpu
+        return _gpu_semi_implicit_mlmg!(solver, dt)
+    end
     grid = solver.grid
     nlev = n_levels(grid)
     theta = solver.solver_cfg.semi_impl_coeff
@@ -386,50 +397,52 @@ function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <:
     mlmg = AMReX.MLMG(op; verbose = 0, max_iter = max_iter)
 
     all_conv = true
-    for c in 0:2
-        for lev in 0:(nlev - 1)
-            u_mf = solver.state_new[lev + 1]
-            eta_mf = eta_mfs[lev + 1]
-            r_mf = rhs_mfs[lev + 1]
-            AMReX.set_val!(sol_mfs[lev + 1], 0.0)
-            inv_dx = AMReX.inv_cell_size(grid, lev)
-            inv_dx2 = (
-                active[1] ? inv_dx[1]^2 : 0.0,
-                active[2] ? inv_dx[2]^2 : 0.0,
-                active[3] ? inv_dx[3]^2 : 0.0,
-            )
-            AMReX.each_fab(r_mf; tiling = false) do mfi, vbx, r_arr
-                u_arr = AMReX.array4(u_mf, mfi)
-                e_arr = AMReX.array4(eta_mf, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                ax1, ax2, ax3 = active
-                @inbounds for k in rz, j in ry, i in rx
-                    ec = e_arr[i, j, k, 1]
-                    bc_v = u_arr[i, j, k, ibx + c]
-                    divf = 0.0
-                    if ax1
-                        ep = 0.5 * (ec + e_arr[i + 1, j, k, 1]) * inv_dx2[1]
-                        em = 0.5 * (ec + e_arr[i - 1, j, k, 1]) * inv_dx2[1]
-                        divf += ep * (u_arr[i + 1, j, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i - 1, j, k, ibx + c])
+    GC.@preserve op begin
+        for c in 0:2
+            for lev in 0:(nlev - 1)
+                u_mf = solver.state_new[lev + 1]
+                eta_mf = eta_mfs[lev + 1]
+                r_mf = rhs_mfs[lev + 1]
+                AMReX.set_val!(sol_mfs[lev + 1], 0.0)
+                inv_dx = AMReX.inv_cell_size(grid, lev)
+                inv_dx2 = (
+                    active[1] ? inv_dx[1]^2 : 0.0,
+                    active[2] ? inv_dx[2]^2 : 0.0,
+                    active[3] ? inv_dx[3]^2 : 0.0,
+                )
+                AMReX.each_fab(r_mf; tiling = false) do mfi, vbx, r_arr
+                    u_arr = AMReX.array4(u_mf, mfi)
+                    e_arr = AMReX.array4(eta_mf, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    ax1, ax2, ax3 = active
+                    @inbounds for k in rz, j in ry, i in rx
+                        ec = e_arr[i, j, k, 1]
+                        bc_v = u_arr[i, j, k, ibx + c]
+                        divf = 0.0
+                        if ax1
+                            ep = 0.5 * (ec + e_arr[i + 1, j, k, 1]) * inv_dx2[1]
+                            em = 0.5 * (ec + e_arr[i - 1, j, k, 1]) * inv_dx2[1]
+                            divf += ep * (u_arr[i + 1, j, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i - 1, j, k, ibx + c])
+                        end
+                        if ax2
+                            ep = 0.5 * (ec + e_arr[i, j + 1, k, 1]) * inv_dx2[2]
+                            em = 0.5 * (ec + e_arr[i, j - 1, k, 1]) * inv_dx2[2]
+                            divf += ep * (u_arr[i, j + 1, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j - 1, k, ibx + c])
+                        end
+                        if ax3
+                            ep = 0.5 * (ec + e_arr[i, j, k + 1, 1]) * inv_dx2[3]
+                            em = 0.5 * (ec + e_arr[i, j, k - 1, 1]) * inv_dx2[3]
+                            divf += ep * (u_arr[i, j, k + 1, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j, k - 1, ibx + c])
+                        end
+                        r_arr[i, j, k, 1] = dt * divf
                     end
-                    if ax2
-                        ep = 0.5 * (ec + e_arr[i, j + 1, k, 1]) * inv_dx2[2]
-                        em = 0.5 * (ec + e_arr[i, j - 1, k, 1]) * inv_dx2[2]
-                        divf += ep * (u_arr[i, j + 1, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j - 1, k, ibx + c])
-                    end
-                    if ax3
-                        ep = 0.5 * (ec + e_arr[i, j, k + 1, 1]) * inv_dx2[3]
-                        em = 0.5 * (ec + e_arr[i, j, k - 1, 1]) * inv_dx2[3]
-                        divf += ep * (u_arr[i, j, k + 1, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j, k - 1, ibx + c])
-                    end
-                    r_arr[i, j, k, 1] = dt * divf
                 end
             end
-        end
-        res_norm = AMReX.solve!(mlmg, sol_mfs, rhs_mfs; reltol = tol, abstol = 1.0e-14)
-        all_conv &= isfinite(res_norm)
-        for lev in 0:(nlev - 1)
-            AMReX.copy_from!(db_mfs[lev + 1], sol_mfs[lev + 1], 0, c, 1, 0)
+            res_norm = AMReX.solve!(mlmg, sol_mfs, rhs_mfs; reltol = tol, abstol = 1.0e-14)
+            all_conv &= isfinite(res_norm)
+            for lev in 0:(nlev - 1)
+                AMReX.copy_from!(db_mfs[lev + 1], sol_mfs[lev + 1], 0, c, 1, 0)
+            end
         end
     end
 
@@ -445,6 +458,7 @@ function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <:
             e_arr = AMReX.array4(eta_mf, mfi)
             d_arr = AMReX.array4(db_mf, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
+            # Pass 1: Ohmic heating from B^n before updating B
             @inbounds for k in rz, j in ry, i in rx
                 dBz_dy = active[2] ? (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * iy : 0.0
                 dBy_dz = active[3] ? (u_arr[i, j, k + 1, ibx + 1] - u_arr[i, j, k - 1, ibx + 1]) * iz : 0.0
@@ -456,10 +470,13 @@ function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <:
                 jy = dBx_dz - dBz_dx
                 jz = dBy_dx - dBx_dy
                 j2 = jx * jx + jy * jy + jz * jz
+                u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
+            end
+            # Pass 2: Apply ΔB₁
+            @inbounds for k in rz, j in ry, i in rx
                 u_arr[i, j, k, ibx] += d_arr[i, j, k, 1]
                 u_arr[i, j, k, ibx + 1] += d_arr[i, j, k, 2]
                 u_arr[i, j, k, ibx + 2] += d_arr[i, j, k, 3]
-                u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
             end
         end
     end
@@ -482,10 +499,12 @@ function advance_semi_implicit_resistivity!(solver::FluidSolver{Eq}, dt::Float64
     has_resistivity(solver.phys.resistivity_model) || return (iters = 0, converged = true)
 
     @timeit solver.timer "semi_implicit!" begin
-        if solver.solver_cfg.semi_impl_solver === :mlmg
-            return _semi_implicit_mlmg!(solver, dt)
-        else
-            return _semi_implicit_gmres!(solver, dt)
+        return _with_gpu_stream(solver.grid; sync_on_exit = false) do
+            if solver.solver_cfg.semi_impl_solver === :mlmg
+                return _semi_implicit_mlmg!(solver, dt)
+            else
+                return _semi_implicit_gmres!(solver, dt)
+            end
         end
     end
 end

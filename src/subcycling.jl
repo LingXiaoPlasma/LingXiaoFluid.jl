@@ -187,6 +187,9 @@ function _reflux_level!(solver::FluidSolver{ScalarEq}, lev::Int)
 end
 
 function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: AbstractSingleFluidMhd}
+    if solver.grid.is_gpu
+        return _gpu_reflux_level!(solver, lev)
+    end
     # Convert P -> E in a pooled conservative MultiFab, reflux all conservative variables + E,
     # then convert E -> P back into state_new[lev+1].
     nv = nvar(Eq)
@@ -272,6 +275,9 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Abstract
 end
 
 function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Union{FiveMomentEq, SixMomentEq}}
+    if solver.grid.is_gpu
+        return _gpu_reflux_level!(solver, lev)
+    end
     nv = nvar(Eq)
     nf = nflux(Eq)
     n_fl = nfluid(Eq)
@@ -334,6 +340,9 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: Union{Fi
 end
 
 function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: MultiIonEq}
+    if solver.grid.is_gpu
+        return _gpu_reflux_level!(solver, lev)
+    end
     nv = nvar(Eq)
     n_fl = nfluid(Eq)
     nf = nflux(Eq)
@@ -388,6 +397,9 @@ function _reflux_level!(solver::FluidSolver{Eq}, lev::Int) where {Eq <: MultiIon
 end
 
 function _reflux_level!(solver::FluidSolver{TenMomentEq{NF}}, lev::Int) where {NF}
+    if solver.grid.is_gpu
+        return _gpu_reflux_level!(solver, lev)
+    end
     Eq = TenMomentEq{NF}
     nv = nvar(Eq)
     phys = solver.phys

@@ -342,8 +342,8 @@ end
         dir::Int, b0::NTuple{3, Float64}, dB1dB1::Float64 = 0.0,
     )::Float64 where {Eq, NV}
     return dir == 1 ? fast_speed(phys, w, Val(1), b0, dB1dB1) :
-           dir == 2 ? fast_speed(phys, w, Val(2), b0, dB1dB1) :
-                      fast_speed(phys, w, Val(3), b0, dB1dB1)
+        dir == 2 ? fast_speed(phys, w, Val(2), b0, dB1dB1) :
+        fast_speed(phys, w, Val(3), b0, dB1dB1)
 end
 
 @inline function physical_flux(
@@ -384,7 +384,7 @@ end
     end
 
     return SVector{9, Float64}(rho * un, f_mx, f_my, f_mz, f_bx, f_by, f_bz, un * p, f_energy),
-           SVector{9, Float64}(rho, mx, my, mz, bx, by, bz, p, u_energy)
+        SVector{9, Float64}(rho, mx, my, mz, bx, by, bz, p, u_energy)
 end
 
 @inline function physical_flux(
@@ -516,8 +516,8 @@ end
         dir::Int, b0::NTuple{3, Float64},
     ) where {Eq, NV}
     return dir == 1 ? physical_flux(phys, w, Val(1), b0) :
-           dir == 2 ? physical_flux(phys, w, Val(2), b0) :
-                      physical_flux(phys, w, Val(3), b0)
+        dir == 2 ? physical_flux(phys, w, Val(2), b0) :
+        physical_flux(phys, w, Val(3), b0)
 end
 
 @inline function _hlld_star_side(
@@ -670,8 +670,8 @@ end
         dir::Int, b0::NTuple{3, Float64}, sL::Float64, sR::Float64,
     ) where {Eq, NV}
     return dir == 1 ? hlld_star_flux(phys, wL, wR, Val(1), b0, sL, sR) :
-           dir == 2 ? hlld_star_flux(phys, wL, wR, Val(2), b0, sL, sR) :
-                      hlld_star_flux(phys, wL, wR, Val(3), b0, sL, sR)
+        dir == 2 ? hlld_star_flux(phys, wL, wR, Val(2), b0, sL, sR) :
+        hlld_star_flux(phys, wL, wR, Val(3), b0, sL, sR)
 end
 
 """
@@ -817,8 +817,8 @@ end
         dir::Int, b0::NTuple{3, Float64},
     ) where {Eq, NV, Flx <: AbstractFluxScheme}
     return dir == 1 ? face_flux(phys, scheme, wLeft, wRight, Val(1), b0) :
-           dir == 2 ? face_flux(phys, scheme, wLeft, wRight, Val(2), b0) :
-                      face_flux(phys, scheme, wLeft, wRight, Val(3), b0)
+        dir == 2 ? face_flux(phys, scheme, wLeft, wRight, Val(2), b0) :
+        face_flux(phys, scheme, wLeft, wRight, Val(3), b0)
 end
 
 @inline function _boris_gamma2(

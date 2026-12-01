@@ -21,6 +21,9 @@ function _totals_scalar_fab(u_arr, cs_arr, rx, ry, rz, dV::Float64)::Float64
 end
 
 function compute_totals(solver::FluidSolver{ScalarEq})
+    if solver.grid.is_gpu
+        return _with_gpu_stream(() -> _gpu_compute_totals_scalar(solver), solver.grid; sync_on_exit = false)
+    end
     mass_ref = Ref(0.0)
     for lev in 0:(n_levels(solver.grid) - 1)
         dV = cell_volume(solver.grid, lev)
@@ -79,6 +82,9 @@ end
 
 function compute_totals(solver::FluidSolver{Eq}) where {Eq <: AbstractSingleFluidMhd}
     fill_ghost_cells!(solver, solver.time)
+    if solver.grid.is_gpu
+        return _with_gpu_stream(() -> _gpu_compute_totals_mhd(solver), solver.grid; sync_on_exit = false)
+    end
     phys = solver.phys
     active = solver.grid.active_dirs
     acc = Ref((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
@@ -164,6 +170,9 @@ end
 
 function compute_totals(solver::FluidSolver{Eq}) where {Eq <: AbstractMomentMaxwellEq}
     fill_ghost_cells!(solver, solver.time)
+    if solver.grid.is_gpu
+        return _with_gpu_stream(() -> _gpu_compute_totals_moment(solver), solver.grid; sync_on_exit = false)
+    end
     phys = solver.phys
     active = solver.grid.active_dirs
     inv_c2 = 1.0 / phys.c_light2
@@ -217,6 +226,9 @@ function _totals_generic_fab(u_arr, cs_arr, rx, ry, rz, dV::Float64, ::Type{Eq})
 end
 
 function compute_totals(solver::FluidSolver{Eq}) where {Eq}
+    if solver.grid.is_gpu
+        return _with_gpu_stream(() -> _gpu_compute_totals_generic(solver), solver.grid; sync_on_exit = false)
+    end
     mass_ref = Ref(0.0)
     for lev in 0:(n_levels(solver.grid) - 1)
         dV = cell_volume(solver.grid, lev)
@@ -359,6 +371,7 @@ function load_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString) where {E
     expected_nlev = parse(Int, meta["n_levels"])
     nlev == expected_nlev || throw(ArgumentError("Restored n_levels=$nlev does not match Header n_levels=$expected_nlev"))
 
+    _gpu_invalidate_cache!(solver)
     invalidate_scratch_pool!(solver.scratch_pool)
     rebuild_status_masks!(solver.grid)
 

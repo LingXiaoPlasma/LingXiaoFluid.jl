@@ -20,3 +20,23 @@ Hybrid Julia + C++ AMReX fluid and magnetohydrodynamics (MHD) solver built on [`
 julia --project=LingXiaoFluid.jl -e 'using Pkg; Pkg.test()'
 julia --project=LingXiaoFluid.jl -e 'using AMReX; run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=LingXiaoFluid.jl LingXiaoFluid.jl/test/test_mpi.jl`)'
 ```
+
+## NVIDIA GPU Support
+
+`LingXiaoFluid.jl` supports NVIDIA GPUs via `LingXiaoFluidKAExt` (weak dependencies `KernelAbstractions`, `Adapt`, and `Atomix`) when `AMReX.jl` is pointed at a CUDA-enabled AMReX build (`AMReX.set_amrex_prefix!`):
+
+1. Configure your GPU environment once (prefer an isolated environment so default CPU workflows remain untouched with `AMReX_jll`):
+   ```julia
+   using AMReX
+   AMReX.set_amrex_prefix!("/path/to/amrex-cuda-install") # restart Julia afterwards
+   ```
+2. Load `CUDA`, `KernelAbstractions`, `Adapt`, and `Atomix` alongside `LingXiaoFluid`, and disallow scalar GPU indexing:
+   ```julia
+   using CUDA, KernelAbstractions, Adapt, Atomix, AMReX, LingXiaoFluid
+   CUDA.allowscalar(false)
+   ```
+3. Use `max_grid_size = 64` in `GridConfig` for best RTX-class GPU occupancy and amortized per-level batched launches.
+4. Run the GPU and CPU-parity verification suite (`test/test_gpu_backend.jl`) from your CUDA-enabled project environment:
+   ```bash
+   julia --project=/path/to/gpu_env LingXiaoFluid.jl/test/test_gpu_backend.jl
+   ```

@@ -16,6 +16,9 @@ function _sample_point_interior(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}
 end
 
 function _sample_point_interior_typed(solver::FluidSolver{Eq}, xyz::NTuple{3, Float64}, ::Val{NV})::SVector{NV, Float64} where {Eq, NV}
+    if solver.grid.is_gpu
+        return _gpu_sample_point_interior(solver, xyz, Val(NV))
+    end
     out = solver._sample_buf
     fill!(out, 0.0)
     found_ref = Ref(false)
@@ -201,6 +204,9 @@ function compute_ground_mag(
         r_min::Float64 = 0.0,
     )::SVector{3, Float64} where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq, AbstractMomentMaxwellEq}}
     fill_ghost_cells!(solver, solver.time)
+    if solver.grid.is_gpu
+        return _gpu_compute_ground_mag(solver, station_xyz, r_min)
+    end
     inv4pi = 1.0 / (4π)
     rmin2 = r_min * r_min
     dbx = 0.0; dby = 0.0; dbz = 0.0

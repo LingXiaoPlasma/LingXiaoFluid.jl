@@ -247,6 +247,9 @@ function apply_exosphere_sources!(
     dt > 0.0 || return nothing
     phys = solver.phys
     (phys isa MhdPhysics || phys isa MultiIonPhysics) || return nothing
+    if solver.grid.is_gpu
+        return _gpu_apply_exosphere_sources!(solver, src, dt)
+    end
 
     grid = solver.grid
     nv = Val(nvar(Eq))

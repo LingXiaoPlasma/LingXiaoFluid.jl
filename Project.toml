@@ -22,8 +22,11 @@ Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [compat]
 AMReX = "0.1"
+Adapt = "4"
+Atomix = "1"
 Exosphere = "0.1"
 IonosphereElectrodynamics = "0.1"
+KernelAbstractions = "0.9, 0.10"
 Krylov = "0.10"
 LinearAlgebra = "1"
 LinearOperators = "2.14"
@@ -45,3 +48,11 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
 test = ["Test", "LingXiaoTest"]
+
+[weakdeps]
+Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
+Atomix = "a9b6321e-bd34-4604-b9c9-b65b8de01458"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+
+[extensions]
+LingXiaoFluidKAExt = ["KernelAbstractions", "Adapt", "Atomix"]

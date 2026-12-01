@@ -81,7 +81,7 @@ Base.@kwdef struct GridConfig
     is_periodic::NTuple{3, Bool} = (true, true, true)
     max_level::Int = 0
     ref_ratio::Int = 2
-    max_grid_size::Int = 16
+    max_grid_size::Int = AMReX.is_gpu_build() ? 64 : 16
     blocking_factor::Int = 4
     n_ghost::Int = 2
     use_body::Bool = false

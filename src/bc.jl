@@ -18,6 +18,10 @@ function apply_outer_bc!(
     is_per = grid.config.is_periodic
     (is_per[1] && is_per[2] && is_per[3]) && return nothing
 
+    if grid.is_gpu
+        return _gpu_apply_outer_bc!(mf, grid, lev, bc, phys, time, vary_fn)
+    end
+
     dlo = grid.domain_lo[lev + 1]
     dhi = grid.domain_hi[lev + 1]
     plo = AMReX.prob_lo(grid, lev)
@@ -134,6 +138,9 @@ function apply_body_bc!(
         tile_buf::Union{Nothing, Vector{_TileEntry}} = nothing,
     ) where {Eq}
     grid.config.use_body || return nothing
+    if grid.is_gpu
+        return _gpu_apply_body_bc!(mf, grid, lev, phys)
+    end
     cs = grid.cell_status[lev + 1]
     body_u = _body_cons_state(phys)
     nv = nvar(Eq)

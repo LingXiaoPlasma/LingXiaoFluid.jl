@@ -245,11 +245,13 @@
         omega_exact = half_w + sqrt(half_w^2 + k_w^2 * bx0^2 / rho0)
         v_amp = (k_w * bx0 / (rho0 * omega_exact)) * amp
 
-        g_wh = FluidGrid(GridConfig(
-            n_cells = (64, 1, 1),
-            prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
-            is_periodic = (true, true, true), max_grid_size = 64,
-        ))
+        g_wh = FluidGrid(
+            GridConfig(
+                n_cells = (64, 1, 1),
+                prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 64,
+            )
+        )
         phys_wh = MhdPhysics(MhdEq; gamma = 5.0 / 3.0, use_hall = true, hall_factor = di)
         scfg_wh = SolverConfig(
             n_order = 2, flux = FLUX_HLLD, limiter = LIMITER_MC3,
@@ -358,10 +360,12 @@
         for n_steps in (10, 20)
             t_target = 0.2
             dt_b = t_target / n_steps
-            gb = FluidGrid(GridConfig(
-                n_cells = (64, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
-                is_periodic = (true, true, true), n_ghost = 3, max_grid_size = 64,
-            ))
+            gb = FluidGrid(
+                GridConfig(
+                    n_cells = (64, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
+                    is_periodic = (true, true, true), n_ghost = 3, max_grid_size = 64,
+                )
+            )
             sb = FluidSolver(
                 gb, ScalarPhysics(velocity = (1.0, 0.0, 0.0));
                 solver_cfg = SolverConfig(n_order = 2, limiter = LIMITER_WENOZ5, use_implicit = true, use_bdf2 = true, use_bilu = true, impl_tol = 1.0e-11, max_iter_newton = 4),

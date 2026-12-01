@@ -251,14 +251,16 @@
 
     @testset "Constrained Transport (2D OT + 3D 2-level AMR + Subcycling + Regrid)" begin
         # 2D Orszag-Tang with CT
-        ot_grid = FluidGrid(GridConfig(
-            n_cells = (16, 16, 1),
-            prob_lo = (0.0, 0.0, 0.0),
-            prob_hi = (1.0, 1.0, 1.0),
-            is_periodic = (true, true, true),
-            max_grid_size = 8,
-            blocking_factor = 4,
-        ))
+        ot_grid = FluidGrid(
+            GridConfig(
+                n_cells = (16, 16, 1),
+                prob_lo = (0.0, 0.0, 0.0),
+                prob_hi = (1.0, 1.0, 1.0),
+                is_periodic = (true, true, true),
+                max_grid_size = 8,
+                blocking_factor = 4,
+            )
+        )
         ot_scfg = SolverConfig(
             n_order = 2, limiter = LIMITER_MC, flux = FLUX_HLLD,
             n_stage = 2, is_half_step = true, cfl = 0.3, use_ct = true,

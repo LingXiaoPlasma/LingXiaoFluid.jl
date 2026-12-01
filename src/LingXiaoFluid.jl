@@ -61,6 +61,7 @@ include("param_reader.jl")
 include("fleks_coupling.jl")
 include("ionosphere.jl")
 include("exosphere.jl")
+include("gpu_hooks.jl")
 
 export Bit
 export OuterBCType, BC_PERIODIC, BC_FLOAT, BC_FIXED, BC_VARY, BC_REFLECT, BC_INFLOW

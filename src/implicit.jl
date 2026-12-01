@@ -256,8 +256,8 @@ function _face_flux_jacobian!(
             dEL = (fp[ien] - f0[ien]) * inv_eL
             @inbounds JL[ip, col] = gm1 * (
                 dEL - vxL * JL[imx, col] - vyL * JL[imy, col] - vzL * JL[imz, col] +
-                0.5 * v2L * JL[ir, col] -
-                uL[ibx] * JL[ibx, col] - uL[iby] * JL[iby, col] - uL[ibz] * JL[ibz, col]
+                    0.5 * v2L * JL[ir, col] -
+                    uL[ibx] * JL[ibx, col] - uL[iby] * JL[iby, col] - uL[ibz] * JL[ibz, col]
             )
 
             vxR = wR[imx]; vyR = wR[imy]; vzR = wR[imz]
@@ -265,8 +265,8 @@ function _face_flux_jacobian!(
             dER = (fpR[ien] - f0[ien]) * inv_eR
             @inbounds JR[ip, col] = gm1 * (
                 dER - vxR * JR[imx, col] - vyR * JR[imy, col] - vzR * JR[imz, col] +
-                0.5 * v2R * JR[ir, col] -
-                uR[ibx] * JR[ibx, col] - uR[iby] * JR[iby, col] - uR[ibz] * JR[ibz, col]
+                    0.5 * v2R * JR[ir, col] -
+                    uR[ibx] * JR[ibx, col] - uR[iby] * JR[iby, col] - uR[ibz] * JR[ibz, col]
             )
         end
     end
@@ -592,6 +592,11 @@ Advance the fluid state by `dt` using a matrix-free Newton-Krylov (`Krylov.gmres
 """
 function advance_implicit!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
     @timeit solver.timer "advance_implicit!" begin
+        if solver.grid.is_gpu
+            return _with_gpu_stream(solver.grid; sync_on_exit = false) do
+                return _gpu_advance_implicit!(solver, dt)
+            end
+        end
         nlev = n_levels(solver.grid)
         nv = nvar(Eq)
         nv_val = Val(nv)

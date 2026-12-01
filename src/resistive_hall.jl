@@ -162,6 +162,9 @@ function add_hall_resistive_fluxes_level!(
     add_hall = phys.use_hall
     add_resist = !solver.solver_cfg.use_semi_implicit && has_resistivity(phys.resistivity_model)
     (add_hall || add_resist) || return nothing
+    if solver.grid.is_gpu
+        return _gpu_add_hall_resistive_fluxes_level!(solver, lev)
+    end
 
     u_mf = solver.state_new[lev + 1]
     plo = AMReX.prob_lo(solver.grid, lev)

@@ -196,10 +196,12 @@ end
         end
 
         # (a) 3D B0 magnetosphere with body & multiple FABs
-        g3 = FluidGrid(GridConfig(
-            n_cells = (16, 16, 16), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
-            is_periodic = (false, false, false), max_grid_size = 8, use_body = true, body_radius = 1.0,
-        ))
+        g3 = FluidGrid(
+            GridConfig(
+                n_cells = (16, 16, 16), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
+                is_periodic = (false, false, false), max_grid_size = 8, use_body = true, body_radius = 1.0,
+            )
+        )
         sw = SVector{8, Float64}(1.0, -1.0, 0.1, 0.0, 0.0, 0.0, -0.1, 0.2)
         bs = SVector{8, Float64}(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2)
         p3 = MhdPhysics(MhdEq; use_b0 = true, dipole_moment = (0.0, 0.0, -0.5), rho_min = 1.0e-4, p_min = 1.0e-4, body_state = bs, solar_wind = sw)
@@ -217,10 +219,12 @@ end
         @test compute_ground_mag(s_ser, (0.0, 0.0, 0.0); r_min = 1.2) == compute_ground_mag(s_thr, (0.0, 0.0, 0.0); r_min = 1.2)
 
         # (b) Single large FAB (nloc=1 < nthreads exercises adaptive tiling=true)
-        g2 = FluidGrid(GridConfig(
-            n_cells = (32, 32, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
-            is_periodic = (true, true, true), max_grid_size = 64,
-        ))
+        g2 = FluidGrid(
+            GridConfig(
+                n_cells = (32, 32, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 64,
+            )
+        )
         p2 = MhdPhysics(MhdEq)
         s2_ser = FluidSolver(g2, p2; solver_cfg = SolverConfig(flux = FLUX_HLLD, limiter = LIMITER_MC3, cfl = 0.4, use_threading = false))
         s2_thr = FluidSolver(g2, p2; solver_cfg = SolverConfig(flux = FLUX_HLLD, limiter = LIMITER_MC3, cfl = 0.4, use_threading = true))
