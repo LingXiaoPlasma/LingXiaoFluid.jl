@@ -163,7 +163,7 @@ function mark_refined_cells!(g::FluidGrid)
     return nothing
 end
 
-const _TileEntry = Tuple{AMReX.TileHandle, AMReX.Array4View{Float64}}
+const _TileEntry = Tuple{AMReX.TileHandle, AMReX.Array4View{AMReX.AMREX_REAL_TYPE}}
 
 function _collect_tiles!(tile_buf::Vector{_TileEntry}, mf::AMReX.JlMultiFab, tiling::Bool)
     empty!(tile_buf)

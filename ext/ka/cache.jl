@@ -1,10 +1,12 @@
 # GPU descriptor/cache management, non-isbits B0 pre-tabulation, and reduction helpers
 
-struct _PreTabB0 <: LF.AbstractMagneticField
-    val::NTuple{3, Float64}
+const _AMREX_FT = AMReX.AMREX_REAL_TYPE
+
+struct _PreTabB0{FT <: AbstractFloat} <: LF.AbstractMagneticField
+    val::NTuple{3, FT}
 end
 
-@inline (b::_PreTabB0)(::Float64, ::Float64, ::Float64) = b.val
+@inline (b::_PreTabB0{FT})(::FT, ::FT, ::FT) where {FT} = b.val
 
 @inline _needs_tabulated_b0(::Any)::Bool = false
 
@@ -13,9 +15,9 @@ end
 end
 
 @inline function _with_b0_field(
-        phys::LF.MhdPhysics{Eq, NV, UseB0, BF, RM}, bf::NewBF,
-    ) where {Eq, NV, UseB0, BF, RM, NewBF}
-    return LF.MhdPhysics{Eq, NV, UseB0, NewBF, RM}(
+        phys::LF.MhdPhysics{Eq, NV, UseB0, BF, RM, FT}, bf::NewBF,
+    ) where {Eq, NV, UseB0, BF, RM, FT, NewBF}
+    return LF.MhdPhysics{Eq, NV, UseB0, NewBF, RM, FT}(
         phys.gamma,
         phys.gamma_m1,
         phys.inv_gamma_m1,
@@ -108,8 +110,11 @@ end
 const _RED_MAX_GROUPS = 512
 const _RED_SLOTS = 8
 
-mutable struct _SolverGpuCache{B, VT <: AbstractVector{Float64}, VI <: AbstractVector{Int32}}
+mutable struct _SolverGpuCache{
+        B, PDev, VT <: AbstractVector{Float64}, VI <: AbstractVector{Int32},
+    }
     backend::B
+    phys_dev::PDev
     u_new::Vector{AMReX.BatchedMFDescriptor}
     u_old::Vector{AMReX.BatchedMFDescriptor}
     cs::Vector{AMReX.BatchedMFDescriptor}
@@ -225,6 +230,9 @@ function _build_solver_gpu_cache(solver::LF.FluidSolver{Eq})::_SolverGpuCache wh
         end
     end
 
+    phys_dev = LF._to_precision(
+        _AMREX_FT, tab_b0 ? _with_b0_field(solver.phys, nothing) : solver.phys,
+    )
     backend = KA.get_backend(u_new[1].entries)
     d_nbad = KA.zeros(backend, Int32, 1)
     d_red = KA.zeros(backend, Float64, _RED_MAX_GROUPS * _RED_SLOTS)
@@ -232,6 +240,7 @@ function _build_solver_gpu_cache(solver::LF.FluidSolver{Eq})::_SolverGpuCache wh
 
     return _SolverGpuCache(
         backend,
+        phys_dev,
         u_new,
         u_old,
         cs,

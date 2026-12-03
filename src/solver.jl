@@ -272,28 +272,33 @@ end
 # 2. Fused Face Reconstruction & Numerical Flux Kernel (Zero-Allocation)
 # ==============================================================================
 
-@inline function _load_svec_linear(ptr::Ptr{Float64}, base::Int, stride_c::Int, ::Val{NV})::SVector{NV, Float64} where {NV}
-    return SVector{NV, Float64}(ntuple(n -> unsafe_load(ptr, base + (n - 1) * stride_c), Val(NV)))
+@inline function _load_svec_linear(
+        ptr::Ptr{T}, base::Int, stride_c::Int, ::Val{NV},
+    )::SVector{NV, T} where {T, NV}
+    return SVector{NV, T}(ntuple(n -> unsafe_load(ptr, base + (n - 1) * stride_c), Val(NV)))
 end
 
-@inline function _store_svec_linear!(ptr::Ptr{Float64}, base::Int, stride_c::Int, v::SVector{NC, Float64}, ::Val{NC}) where {NC}
+@inline function _store_svec_linear!(
+        ptr::Ptr{T}, base::Int, stride_c::Int, v::SVector{NC, T}, ::Val{NC},
+    ) where {T, NC}
     @inbounds for c in 1:NC
         unsafe_store!(ptr, v[c], base + (c - 1) * stride_c)
     end
     return nothing
 end
 
-@inline function _load_svec(arr, i::Int, j::Int, k::Int, ::Val{NV})::SVector{NV, Float64} where {NV}
-    return SVector{NV, Float64}(ntuple(n -> @inbounds(arr[i, j, k, n]), Val(NV)))
+@inline function _load_svec(arr, i::Int, j::Int, k::Int, ::Val{NV}) where {NV}
+    T = eltype(arr)
+    return SVector{NV, T}(ntuple(n -> @inbounds(arr[i, j, k, n]), Val(NV)))
 end
 
 function _compute_fluxes_dir_fab!(
-        u_arr::AMReX.Array4View{Float64}, f_arr::AMReX.Array4View{Float64},
+        u_arr::AMReX.Array4View{T}, f_arr::AMReX.Array4View{T},
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
-        ::Val{Dir}, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
-        phys::Phys, lim::Lim, flx::Flx, beta::Float64,
+        ::Val{Dir}, plo::NTuple{3, T}, dx::NTuple{3, T},
+        phys::Phys, lim::Lim, flx::Flx, beta::T,
         ::Val{NV}, ::Val{NFC},
-    ) where {Dir, Phys, Lim, Flx, NV, NFC}
+    ) where {T <: AbstractFloat, Dir, Phys, Lim, Flx, NV, NFC}
     use_b0_flag = has_b0(phys)
     nx_u = u_arr.dims[1]; ny_u = u_arr.dims[2]
     stride_cu = nx_u * ny_u * u_arr.dims[3]
@@ -382,7 +387,8 @@ function _compute_fluxes_dir_fab!(
                     w4 = cons_to_prim(phys, _load_svec_linear(ptr_u, ub + stride_step, stride_cu, Val(NV)))
                     wL, wR = _reconstruct_vec(lim, w1, w2, w3, w4, beta)
                 end
-                b0 = use_b0_flag ? eval_b0(phys, plo[1] + (i0 + ii + 0.5) * dx[1], yf, zf) : (0.0, 0.0, 0.0)
+                z0 = zero(T)
+                b0 = use_b0_flag ? eval_b0(phys, plo[1] + (i0 + ii + T(0.5)) * dx[1], yf, zf) : (z0, z0, z0)
                 fdata = face_flux(phys, flx, wL, wR, Val(Dir), b0)
                 _store_svec_linear!(ptr_f, f_row + ii, stride_cf, fdata, Val(NFC))
             end
@@ -394,14 +400,16 @@ end
 function _compute_fluxes_dir_fab!(
         u_arr, f_arr,
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
-        ::Val{Dir}, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
-        phys::Phys, lim::Lim, flx::Flx, beta::Float64,
+        ::Val{Dir}, plo::NTuple{3, T}, dx::NTuple{3, T},
+        phys::Phys, lim::Lim, flx::Flx, beta::T,
         ::Val{NV}, ::Val{NFC},
-    ) where {Dir, Phys, Lim, Flx, NV, NFC}
+    ) where {T <: AbstractFloat, Dir, Phys, Lim, Flx, NV, NFC}
     di = Dir == 1 ? 1 : 0
     dj = Dir == 2 ? 1 : 0
     dk = Dir == 3 ? 1 : 0
     use_b0_flag = has_b0(phys)
+    half = T(0.5)
+    z0 = zero(T)
 
     @inbounds for k in rz, j in ry, i in rx
         u2 = _load_svec(u_arr, i - di, j - dj, k - dk, Val(NV))
@@ -426,12 +434,12 @@ function _compute_fluxes_dir_fab!(
         end
 
         if use_b0_flag
-            xf = plo[1] + (Dir == 1 ? i : i + 0.5) * dx[1]
-            yf = plo[2] + (Dir == 2 ? j : j + 0.5) * dx[2]
-            zf = plo[3] + (Dir == 3 ? k : k + 0.5) * dx[3]
+            xf = plo[1] + (Dir == 1 ? T(i) : i + half) * dx[1]
+            yf = plo[2] + (Dir == 2 ? T(j) : j + half) * dx[2]
+            zf = plo[3] + (Dir == 3 ? T(k) : k + half) * dx[3]
             b0 = eval_b0(phys, xf, yf, zf)
         else
-            b0 = (0.0, 0.0, 0.0)
+            b0 = (z0, z0, z0)
         end
 
         fdata = face_flux(phys, flx, wL, wR, Val(Dir), b0)
@@ -445,10 +453,10 @@ end
 @inline function _compute_fluxes_dir_fab!(
         u_arr, f_arr,
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
-        dir::Int, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
-        phys::Phys, lim::Lim, flx::Flx, beta::Float64,
+        dir::Int, plo::NTuple{3, T}, dx::NTuple{3, T},
+        phys::Phys, lim::Lim, flx::Flx, beta::T,
         nv::Val{NV}, nfc::Val{NFC},
-    ) where {Phys, Lim, Flx, NV, NFC}
+    ) where {T <: AbstractFloat, Phys, Lim, Flx, NV, NFC}
     if dir == 1
         return _compute_fluxes_dir_fab!(u_arr, f_arr, rx, ry, rz, Val(1), plo, dx, phys, lim, flx, beta, nv, nfc)
     elseif dir == 2
@@ -971,12 +979,12 @@ function compute_level_dt(solver::FluidSolver{Eq}, lev::Int)::Float64 where {Eq}
 end
 
 @inline function _cell_wave_rate(
-        phys::ScalarPhysics, ::SVector{1, Float64},
-        ::NTuple{3, Float64}, ::NTuple{3, Float64},
-        inv_dx::NTuple{3, Float64}, active::NTuple{3, Bool},
+        phys::ScalarPhysics{T}, ::SVector{1, T},
+        ::NTuple{3, T}, ::NTuple{3, T},
+        inv_dx::NTuple{3, T}, active::NTuple{3, Bool},
         ::Int, ::Int, ::Int,
-    )::Float64
-    rate = 0.0
+    )::T where {T <: AbstractFloat}
+    rate = zero(T)
     active[1] && (rate += abs(phys.velocity[1]) * inv_dx[1])
     active[2] && (rate += abs(phys.velocity[2]) * inv_dx[2])
     active[3] && (rate += abs(phys.velocity[3]) * inv_dx[3])
@@ -984,31 +992,34 @@ end
 end
 
 @inline function _cell_wave_rate(
-        phys::MhdPhysics{Eq, NV}, uc::SVector{NV, Float64},
-        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
-        inv_dx::NTuple{3, Float64}, active::NTuple{3, Bool},
+        phys::MhdPhysics{Eq, NV, UseB0, BF, RM, T}, uc::SVector{NV, T},
+        plo::NTuple{3, T}, dx::NTuple{3, T},
+        inv_dx::NTuple{3, T}, active::NTuple{3, Bool},
         i::Int, j::Int, k::Int,
-    )::Float64 where {Eq, NV}
+    )::T where {Eq, NV, UseB0, BF, RM, T <: AbstractFloat}
     w = cons_to_prim(phys, uc)
-    b0 = has_b0(phys) ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
-    bmag_hall = 0.0
+    z0 = zero(T)
+    b0 = has_b0(phys) ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (z0, z0, z0)
+    bmag_hall = z0
+    tiny = T === Float64 ? 1.0e-30 : T(1.0e-20)
     if phys.use_hall
         fbx = w[iBx(Eq)] + b0[1]; fby = w[iBy(Eq)] + b0[2]; fbz = w[iBz(Eq)] + b0[3]
-        bmag_hall = phys.hall_factor * sqrt(fbx * fbx + fby * fby + fbz * fbz) / max(1.0e-30, w[iRho(Eq)])
+        bmag_hall = phys.hall_factor * sqrt(fbx * fbx + fby * fby + fbz * fbz) / max(tiny, w[iRho(Eq)])
     end
-    rate = 0.0
+    pi_t = T(π)
+    rate = z0
     if active[1]
-        c = abs(w[iRhoUx(Eq)]) + fast_speed(phys, w, 1, b0) + bmag_hall * (π * inv_dx[1])
+        c = abs(w[iRhoUx(Eq)]) + fast_speed(phys, w, 1, b0) + bmag_hall * (pi_t * inv_dx[1])
         use_hyp(Eq) && phys.use_hyp && (c = max(c, phys.speed_hyp))
         rate += c * inv_dx[1]
     end
     if active[2]
-        c = abs(w[iRhoUy(Eq)]) + fast_speed(phys, w, 2, b0) + bmag_hall * (π * inv_dx[2])
+        c = abs(w[iRhoUy(Eq)]) + fast_speed(phys, w, 2, b0) + bmag_hall * (pi_t * inv_dx[2])
         use_hyp(Eq) && phys.use_hyp && (c = max(c, phys.speed_hyp))
         rate += c * inv_dx[2]
     end
     if active[3]
-        c = abs(w[iRhoUz(Eq)]) + fast_speed(phys, w, 3, b0) + bmag_hall * (π * inv_dx[3])
+        c = abs(w[iRhoUz(Eq)]) + fast_speed(phys, w, 3, b0) + bmag_hall * (pi_t * inv_dx[3])
         use_hyp(Eq) && phys.use_hyp && (c = max(c, phys.speed_hyp))
         rate += c * inv_dx[3]
     end

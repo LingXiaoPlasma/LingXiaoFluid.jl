@@ -7,18 +7,18 @@ Two-fluid (ion + electron, `NF=2`) or `NF`-fluid five-moment plasma coupled to M
 equations (`Bx, By, Bz, Ex, Ey, Ez, HypB, HypE`) with exact point-implicit Lorentz/current
 coupling per cell.
 """
-struct FiveMomentPhysics{NF, NV} <: AbstractPhysics{FiveMomentEq{NF}}
-    gamma::SVector{NF, Float64}
-    gamma_m1::SVector{NF, Float64}
-    inv_gamma_m1::SVector{NF, Float64}
-    q_over_m::SVector{NF, Float64}
-    c_light::Float64
-    c_light2::Float64
-    hyp_decay::Float64
-    beta_point_impl::Float64
-    rho_min::Float64
-    p_min::Float64
-    fixed_state::SVector{NV, Float64}
+struct FiveMomentPhysics{NF, NV, FT <: AbstractFloat} <: AbstractPhysics{FiveMomentEq{NF}}
+    gamma::SVector{NF, FT}
+    gamma_m1::SVector{NF, FT}
+    inv_gamma_m1::SVector{NF, FT}
+    q_over_m::SVector{NF, FT}
+    c_light::FT
+    c_light2::FT
+    hyp_decay::FT
+    beta_point_impl::FT
+    rho_min::FT
+    p_min::FT
+    fixed_state::SVector{NV, FT}
 end
 
 function FiveMomentPhysics(
@@ -48,9 +48,31 @@ function FiveMomentPhysics(
     else
         SVector{nv, Float64}(fixed_state)
     end
-    return FiveMomentPhysics{NF, nv}(
+    return FiveMomentPhysics{NF, nv, Float64}(
         g_vec, gm1, igm1, qm, c_light, c_light * c_light,
         hyp_decay, beta_point_impl, rho_min, p_min, fs,
+    )
+end
+
+@inline _to_precision(
+    ::Type{FT}, phys::FiveMomentPhysics{NF, NV, FT},
+) where {NF, NV, FT <: AbstractFloat} = phys
+
+@inline function _to_precision(
+        ::Type{FT}, phys::FiveMomentPhysics{NF, NV},
+    ) where {NF, NV, FT <: AbstractFloat}
+    return FiveMomentPhysics{NF, NV, FT}(
+        SVector{NF, FT}(phys.gamma),
+        SVector{NF, FT}(phys.gamma_m1),
+        SVector{NF, FT}(phys.inv_gamma_m1),
+        SVector{NF, FT}(phys.q_over_m),
+        FT(phys.c_light),
+        FT(phys.c_light2),
+        FT(phys.hyp_decay),
+        FT(phys.beta_point_impl),
+        FT(phys.rho_min),
+        FT(phys.p_min),
+        SVector{NV, FT}(phys.fixed_state),
     )
 end
 
@@ -58,30 +80,38 @@ end
 @inline icmax(::FiveMomentPhysics{NF}) where {NF} = nflux(FiveMomentEq{NF}) + 1
 @inline has_b0(::FiveMomentPhysics)::Bool = false
 @inline has_after_step(::FiveMomentPhysics)::Bool = false
-@inline eval_b0(::FiveMomentPhysics, x::Float64, y::Float64, z::Float64)::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+@inline eval_b0(
+    ::FiveMomentPhysics{NF, NV, FT}, ::FT, ::FT, ::FT,
+) where {NF, NV, FT <: AbstractFloat} = (zero(FT), zero(FT), zero(FT))
 
-@inline function cons_to_prim(::FiveMomentPhysics{NF, NV}, u::SVector{NV, Float64})::SVector{NV, Float64} where {NF, NV}
+@inline function cons_to_prim(
+        ::FiveMomentPhysics{NF, NV, FT}, u::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
-    w = MVector{NV, Float64}(u)
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+    o1 = one(FT)
+    w = MVector{NV, FT}(u)
     @inbounds for f in 1:NF
-        inv_r = 1.0 / max(1.0e-30, u[iFluidRho(Eq, f)])
+        inv_r = o1 / max(tiny, u[iFluidRho(Eq, f)])
         w[iFluidMx(Eq, f)] = u[iFluidMx(Eq, f)] * inv_r
         w[iFluidMy(Eq, f)] = u[iFluidMy(Eq, f)] * inv_r
         w[iFluidMz(Eq, f)] = u[iFluidMz(Eq, f)] * inv_r
     end
-    return SVector{NV, Float64}(w)
+    return SVector{NV, FT}(w)
 end
 
-@inline function prim_to_cons_state(::FiveMomentPhysics{NF, NV}, w::SVector{NV, Float64})::SVector{NV, Float64} where {NF, NV}
+@inline function prim_to_cons_state(
+        ::FiveMomentPhysics{NF, NV, FT}, w::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
-    u = MVector{NV, Float64}(w)
+    u = MVector{NV, FT}(w)
     @inbounds for f in 1:NF
         rho = w[iFluidRho(Eq, f)]
         u[iFluidMx(Eq, f)] = rho * w[iFluidMx(Eq, f)]
         u[iFluidMy(Eq, f)] = rho * w[iFluidMy(Eq, f)]
         u[iFluidMz(Eq, f)] = rho * w[iFluidMz(Eq, f)]
     end
-    return SVector{NV, Float64}(u)
+    return SVector{NV, FT}(u)
 end
 
 @inline _fixed_boundary_cons(phys::FiveMomentPhysics) = prim_to_cons_state(phys, phys.fixed_state)
@@ -100,19 +130,24 @@ end
     return 1.0
 end
 
-@inline function _fivemom_phys_flux(phys::FiveMomentPhysics{NF, NV}, w::SVector{NV, Float64}, dir::Int) where {NF, NV}
+@inline function _fivemom_phys_flux(
+        phys::FiveMomentPhysics{NF, NV, FT}, w::SVector{NV, FT}, dir::Int,
+    ) where {NF, NV, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
     NFLX = nflux(Eq)
-    F = MVector{NFLX, Float64}(undef)
-    U = MVector{NFLX, Float64}(undef)
-    fill!(F, 0.0)
+    z0 = zero(FT)
+    o1 = one(FT)
+    half = FT(0.5)
+    F = MVector{NFLX, FT}(undef)
+    U = MVector{NFLX, FT}(undef)
+    fill!(F, z0)
     @inbounds for n in 1:NV
         U[n] = w[n]
     end
 
-    nx = dir == 1 ? 1.0 : 0.0
-    ny = dir == 2 ? 1.0 : 0.0
-    nz = dir == 3 ? 1.0 : 0.0
+    nx = dir == 1 ? o1 : z0
+    ny = dir == 2 ? o1 : z0
+    nz = dir == 3 ? o1 : z0
 
     @inbounds for f in 1:NF
         rho = w[iFluidRho(Eq, f)]
@@ -120,7 +155,7 @@ end
         p = w[iFluidP(Eq, f)]
         un = dir == 1 ? ux : (dir == 2 ? uy : uz)
         U[iFluidMx(Eq, f)] = rho * ux; U[iFluidMy(Eq, f)] = rho * uy; U[iFluidMz(Eq, f)] = rho * uz
-        e_hd = phys.inv_gamma_m1[f] * p + 0.5 * rho * (ux * ux + uy * uy + uz * uz)
+        e_hd = phys.inv_gamma_m1[f] * p + half * rho * (ux * ux + uy * uy + uz * uz)
         U[NV + f] = e_hd
 
         F[iFluidRho(Eq, f)] = rho * un
@@ -151,27 +186,30 @@ end
     F[iHypB(Eq)] = c * bn
     F[iHypE(Eq)] = en
 
-    return SVector{NFLX, Float64}(F), SVector{NFLX, Float64}(U)
+    return SVector{NFLX, FT}(F), SVector{NFLX, FT}(U)
 end
 
 @inline function face_flux(
-        phys::FiveMomentPhysics{NF, NV}, ::AbstractFluxScheme,
-        wL::SVector{NV, Float64}, wR::SVector{NV, Float64},
-        dir::Int, ::NTuple{3, Float64},
-    ) where {NF, NV}
+        phys::FiveMomentPhysics{NF, NV, FT}, ::AbstractFluxScheme,
+        wL::SVector{NV, FT}, wR::SVector{NV, FT},
+        dir::Int, ::NTuple{3, FT},
+    ) where {NF, NV, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
     NFLX = nflux(Eq)
     NFC = NFLX + 1
+    z0 = zero(FT)
+    half = FT(0.5)
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
 
     fL, uL = _fivemom_phys_flux(phys, wL, dir)
     fR, uR = _fivemom_phys_flux(phys, wR, dir)
 
     # Fluid wave speed vs speed of light
-    c_fluid = 0.0
+    c_fluid = z0
     @inbounds for f in 1:NF
         for w in (wL, wR)
-            rho = max(1.0e-30, w[iFluidRho(Eq, f)])
-            cs = sqrt(phys.gamma[f] * max(0.0, w[iFluidP(Eq, f)]) / rho)
+            rho = max(tiny, w[iFluidRho(Eq, f)])
+            cs = sqrt(phys.gamma[f] * max(z0, w[iFluidP(Eq, f)]) / rho)
             un = dir == 1 ? w[iFluidMx(Eq, f)] : (dir == 2 ? w[iFluidMy(Eq, f)] : w[iFluidMz(Eq, f)])
             c = abs(un) + cs
             c > c_fluid && (c_fluid = c)
@@ -179,15 +217,15 @@ end
     end
     c_em = max(phys.c_light, c_fluid)
 
-    out = MVector{NFC, Float64}(undef)
+    out = MVector{NFC, FT}(undef)
     # Use c_fluid for fluid variables, c_em for EM fields
     i_b = iBx(Eq)
     @inbounds for n in 1:NFLX
         c_n = (n >= i_b && n <= NV) ? c_em : c_fluid
-        out[n] = 0.5 * (fL[n] + fR[n] - c_n * (uR[n] - uL[n]))
+        out[n] = half * (fL[n] + fR[n] - c_n * (uR[n] - uL[n]))
     end
     out[NFC] = c_em
-    return SVector{NFC, Float64}(out)
+    return SVector{NFC, FT}(out)
 end
 
 """
@@ -197,30 +235,32 @@ Exact analytical block-Schur-complement solver for the `(3NF + 3) × (3NF + 3)` 
 Lorentz + displacement-current linear system (zero allocation, O(NF) work).
 """
 @inline function _solve_lorentz_e_system(
-        bx::Float64, by::Float64, bz::Float64,
-        q_over_m::SVector{NF, Float64},
-        rho_f::SVector{NF, Float64},
-        rhs_mx::SVector{NF, Float64}, rhs_my::SVector{NF, Float64}, rhs_mz::SVector{NF, Float64},
-        rhs_ex::Float64, rhs_ey::Float64, rhs_ez::Float64,
-        bdt::Float64, c_light2::Float64,
-    ) where {NF}
+        bx::FT, by::FT, bz::FT,
+        q_over_m::SVector{NF, FT},
+        rho_f::SVector{NF, FT},
+        rhs_mx::SVector{NF, FT}, rhs_my::SVector{NF, FT}, rhs_mz::SVector{NF, FT},
+        rhs_ex::FT, rhs_ey::FT, rhs_ez::FT,
+        bdt::FT, c_light2::FT,
+    ) where {NF, FT <: AbstractFloat}
+    z0 = zero(FT)
+    o1 = one(FT)
     b2 = bx * bx + by * by + bz * bz
-    alpha = 1.0
-    gamma = 0.0
-    delta = 0.0
+    alpha = o1
+    gamma = z0
+    delta = z0
     yx = rhs_ex
     yy = rhs_ey
     yz = rhs_ez
 
-    lx = MVector{NF, Float64}(undef)
-    ly = MVector{NF, Float64}(undef)
-    lz = MVector{NF, Float64}(undef)
+    lx = MVector{NF, FT}(undef)
+    ly = MVector{NF, FT}(undef)
+    lz = MVector{NF, FT}(undef)
 
     @inbounds for f in 1:NF
         qm = q_over_m[f]
         a = bdt * qm
         a2 = a * a
-        d = 1.0 / (1.0 + a2 * b2)
+        d = o1 / (o1 + a2 * b2)
         ae = a * rho_f[f]
         aj = bdt * c_light2 * qm
         w = aj * ae * d
@@ -246,7 +286,7 @@ Lorentz + displacement-current linear system (zero allocation, O(NF) work).
 
     ydotb = yx * bx + yy * by + yz * bz
     edotb = ydotb / (alpha + delta * b2)
-    inv_den = 1.0 / (alpha * alpha + gamma * gamma * b2)
+    inv_den = o1 / (alpha * alpha + gamma * gamma * b2)
     c_b = (gamma * gamma - alpha * delta) * edotb
     yxb_x = yy * bz - yz * by
     yxb_y = yz * bx - yx * bz
@@ -260,31 +300,35 @@ Lorentz + displacement-current linear system (zero allocation, O(NF) work).
     exb_y = dez * bx - dex * bz
     exb_z = dex * by - dey * bx
 
-    dmx = MVector{NF, Float64}(undef)
-    dmy = MVector{NF, Float64}(undef)
-    dmz = MVector{NF, Float64}(undef)
+    dmx = MVector{NF, FT}(undef)
+    dmy = MVector{NF, FT}(undef)
+    dmz = MVector{NF, FT}(undef)
     @inbounds for f in 1:NF
         a = bdt * q_over_m[f]
         a2 = a * a
-        ae_d = (a * rho_f[f]) / (1.0 + a2 * b2)
+        ae_d = (a * rho_f[f]) / (o1 + a2 * b2)
         dmx[f] = lx[f] + ae_d * (dex + a * exb_x + a2 * edotb * bx)
         dmy[f] = ly[f] + ae_d * (dey + a * exb_y + a2 * edotb * by)
         dmz[f] = lz[f] + ae_d * (dez + a * exb_z + a2 * edotb * bz)
     end
-    return SVector{NF, Float64}(dmx), SVector{NF, Float64}(dmy), SVector{NF, Float64}(dmz), (dex, dey, dez)
+    return SVector{NF, FT}(dmx), SVector{NF, FT}(dmy), SVector{NF, FT}(dmz), (dex, dey, dez)
 end
 
 @inline function update_cell(
-        phys::FiveMomentPhysics{NF, NV},
-        u0::SVector{NV, Float64}, u::SVector{NV, Float64}, R::SVector{NFLX, Float64},
-        ::NTuple{3, SVector{NFC, Float64}}, ::NTuple{3, SVector{NFC, Float64}},
-        ::NTuple{3, Float64}, ::NTuple{3, Float64},
-        dt::Float64, stage::StageInfo,
-    )::Tuple{SVector{NV, Float64}, Bool} where {NF, NV, NFLX, NFC}
+        phys::FiveMomentPhysics{NF, NV, FT},
+        u0::SVector{NV, FT}, u::SVector{NV, FT}, R::SVector{NFLX, FT},
+        ::NTuple{3, SVector{NFC, FT}}, ::NTuple{3, SVector{NFC, FT}},
+        ::NTuple{3, FT}, ::NTuple{3, FT},
+        dt::FT, stage::StageInfo,
+    )::Tuple{SVector{NV, FT}, Bool} where {NF, NV, FT <: AbstractFloat, NFLX, NFC}
     Eq = FiveMomentEq{NF}
+    z0 = zero(FT)
+    o1 = one(FT)
+    half = FT(0.5)
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
     add_old = add_to_old_state(stage)
     base = add_old ? u0 : u
-    unew = MVector{NV, Float64}(undef)
+    unew = MVector{NV, FT}(undef)
     is_bad = false
 
     # 1. Explicit hyperbolic update
@@ -292,7 +336,7 @@ end
         unew[n] = base[n] + dt * R[n]
     end
     # Charge density source for HypE: ∂HypE/∂t + ∇·E = ρ_q
-    rho_q = 0.0
+    rho_q = z0
     @inbounds for f in 1:NF
         rho_q += phys.q_over_m[f] * u[iFluidRho(Eq, f)]
     end
@@ -304,10 +348,10 @@ end
     # Solved analytically via exact block-Schur complement (zero allocation, O(NF))
     bx = u[iBx(Eq)]; by = u[iBy(Eq)]; bz = u[iBz(Eq)]
     bdt = phys.beta_point_impl * dt
-    rho_v = MVector{NF, Float64}(undef)
-    rhs_mx = MVector{NF, Float64}(undef)
-    rhs_my = MVector{NF, Float64}(undef)
-    rhs_mz = MVector{NF, Float64}(undef)
+    rho_v = MVector{NF, FT}(undef)
+    rhs_mx = MVector{NF, FT}(undef)
+    rhs_my = MVector{NF, FT}(undef)
+    rhs_mz = MVector{NF, FT}(undef)
     @inbounds for f in 1:NF
         rho_v[f] = max(phys.rho_min, unew[iFluidRho(Eq, f)])
         rhs_mx[f] = unew[iFluidMx(Eq, f)]
@@ -316,8 +360,8 @@ end
     end
 
     sol_mx, sol_my, sol_mz, (ex_n, ey_n, ez_n) = _solve_lorentz_e_system(
-        bx, by, bz, phys.q_over_m, SVector{NF, Float64}(rho_v),
-        SVector{NF, Float64}(rhs_mx), SVector{NF, Float64}(rhs_my), SVector{NF, Float64}(rhs_mz),
+        bx, by, bz, phys.q_over_m, SVector{NF, FT}(rho_v),
+        SVector{NF, FT}(rhs_mx), SVector{NF, FT}(rhs_my), SVector{NF, FT}(rhs_mz),
         unew[iEx(Eq)], unew[iEy(Eq)], unew[iEz(Eq)],
         bdt, phys.c_light2,
     )
@@ -328,7 +372,7 @@ end
     @inbounds for f in 1:NF
         ir = iFluidRho(Eq, f); imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f); ip = iFluidP(Eq, f)
         rho_n = unew[ir]
-        if !(rho_n > 0.0)
+        if !(rho_n > z0)
             is_bad = true; rho_n = phys.rho_min; unew[ir] = rho_n
         end
         mx_n = sol_mx[f]; my_n = sol_my[f]; mz_n = sol_mz[f]
@@ -336,27 +380,27 @@ end
 
         work = phys.q_over_m[f] * (mx_n * ex_n + my_n * ey_n + mz_n * ez_n)
         e_base = phys.inv_gamma_m1[f] * base[ip] +
-            0.5 * (base[imx]^2 + base[imy]^2 + base[imz]^2) / max(1.0e-30, base[ir])
+            half * (base[imx]^2 + base[imy]^2 + base[imz]^2) / max(tiny, base[ir])
         e_new = e_base + dt * (R[NV + f] + work)
-        p_n = phys.gamma_m1[f] * (e_new - 0.5 * (mx_n^2 + my_n^2 + mz_n^2) / rho_n)
-        if !(p_n > 0.0)
+        p_n = phys.gamma_m1[f] * (e_new - half * (mx_n^2 + my_n^2 + mz_n^2) / rho_n)
+        if !(p_n > z0)
             is_bad = true; p_n = phys.p_min
         end
         unew[ip] = p_n
     end
 
     if !add_old && stage.i_stage > 1
-        c1 = rk_old_weight(stage)
-        c2 = 1.0 - c1
+        c1 = rk_old_weight(FT, stage)
+        c2 = o1 - c1
         @inbounds for f in 1:NF
             ir = iFluidRho(Eq, f); imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f); ip = iFluidP(Eq, f)
-            e0_f = phys.inv_gamma_m1[f] * u0[ip] + 0.5 * (u0[imx]^2 + u0[imy]^2 + u0[imz]^2) / max(1.0e-30, u0[ir])
-            e1_f = phys.inv_gamma_m1[f] * unew[ip] + 0.5 * (unew[imx]^2 + unew[imy]^2 + unew[imz]^2) / max(1.0e-30, unew[ir])
+            e0_f = phys.inv_gamma_m1[f] * u0[ip] + half * (u0[imx]^2 + u0[imy]^2 + u0[imz]^2) / max(tiny, u0[ir])
+            e1_f = phys.inv_gamma_m1[f] * unew[ip] + half * (unew[imx]^2 + unew[imy]^2 + unew[imz]^2) / max(tiny, unew[ir])
             rho_c = c1 * u0[ir] + c2 * unew[ir]
-            if !(rho_c > 0.0)
+            if !(rho_c > z0)
                 is_bad = true
                 rho_c = phys.rho_min
-            elseif phys.rho_min >= 0.0 && rho_c < phys.rho_min
+            elseif phys.rho_min >= z0 && rho_c < phys.rho_min
                 rho_c = phys.rho_min
             end
             mx_c = c1 * u0[imx] + c2 * unew[imx]
@@ -365,11 +409,11 @@ end
             e_c = c1 * e0_f + c2 * e1_f
             unew[ir] = rho_c
             unew[imx] = mx_c; unew[imy] = my_c; unew[imz] = mz_c
-            p_c = phys.gamma_m1[f] * (e_c - 0.5 * (mx_c * mx_c + my_c * my_c + mz_c * mz_c) / rho_c)
-            if !(p_c > 0.0)
+            p_c = phys.gamma_m1[f] * (e_c - half * (mx_c * mx_c + my_c * my_c + mz_c * mz_c) / rho_c)
+            if !(p_c > z0)
                 is_bad = true
                 p_c = phys.p_min
-            elseif phys.p_min >= 0.0 && p_c < phys.p_min
+            elseif phys.p_min >= z0 && p_c < phys.p_min
                 p_c = phys.p_min
             end
             unew[ip] = p_c
@@ -379,31 +423,33 @@ end
         end
     end
 
-    if stage.i_stage == stage.n_stage && phys.hyp_decay > 0.0
+    if stage.i_stage == stage.n_stage && phys.hyp_decay > z0
         dec = exp(-dt * phys.c_light * phys.hyp_decay)
         unew[iHypB(Eq)] *= dec
         unew[iHypE(Eq)] *= dec
     end
 
-    return SVector{NV, Float64}(unew), is_bad
+    return SVector{NV, FT}(unew), is_bad
 end
 
 @inline function _cell_wave_rate(
-        phys::FiveMomentPhysics{NF, NV}, uc::SVector{NV, Float64},
-        ::NTuple{3, Float64}, ::NTuple{3, Float64},
-        inv_dx::NTuple{3, Float64}, active::NTuple{3, Bool},
+        phys::FiveMomentPhysics{NF, NV, FT}, uc::SVector{NV, FT},
+        ::NTuple{3, FT}, ::NTuple{3, FT},
+        inv_dx::NTuple{3, FT}, active::NTuple{3, Bool},
         ::Int, ::Int, ::Int,
-    )::Float64 where {NF, NV}
+    )::FT where {NF, NV, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
     w = cons_to_prim(phys, uc)
-    rate = 0.0
+    z0 = zero(FT)
+    rate = z0
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
     @inbounds for d in 1:3
         active[d] || continue
         c_d = phys.c_light
         for f in 1:NF
-            rho = max(1.0e-30, w[iFluidRho(Eq, f)])
+            rho = max(tiny, w[iFluidRho(Eq, f)])
             un = w[iFluidMx(Eq, f) + d - 1]
-            cs = sqrt(max(0.0, phys.gamma[f] * w[iFluidP(Eq, f)] / rho))
+            cs = sqrt(max(z0, phys.gamma[f] * w[iFluidP(Eq, f)] / rho))
             cf = abs(un) + cs
             cf > c_d && (c_d = cf)
         end

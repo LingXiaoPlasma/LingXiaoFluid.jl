@@ -5,16 +5,16 @@
         f_entries,
         @Const(b0_entries),
         @Const(max_nz::Int),
-        @Const(plo::NTuple{3, Float64}),
-        @Const(dx::NTuple{3, Float64}),
+        @Const(plo::NTuple{3, FT}),
+        @Const(dx::NTuple{3, FT}),
         phys,
         lim,
         flx,
-        @Const(beta::Float64),
+        @Const(beta::FT),
         ::Val{Dir},
         ::Val{NV},
         ::Val{NFC},
-    ) where {Dir, NV, NFC}
+    ) where {FT <: AbstractFloat, Dir, NV, NFC}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -58,12 +58,14 @@
             b0_arr = @inbounds b0_entries[fab_idx].arr
             @inbounds (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])
         elseif LF.has_b0(phys)
-            xf = plo[1] + (Dir == 1 ? i : i + 0.5) * dx[1]
-            yf = plo[2] + (Dir == 2 ? j : j + 0.5) * dx[2]
-            zf_p = plo[3] + (Dir == 3 ? k : k + 0.5) * dx[3]
+            half = FT(0.5)
+            xf = plo[1] + (Dir == 1 ? FT(i) : FT(i) + half) * dx[1]
+            yf = plo[2] + (Dir == 2 ? FT(j) : FT(j) + half) * dx[2]
+            zf_p = plo[3] + (Dir == 3 ? FT(k) : FT(k) + half) * dx[3]
             LF.eval_b0(phys, xf, yf, zf_p)
         else
-            (0.0, 0.0, 0.0)
+            z0 = zero(FT)
+            (z0, z0, z0)
         end
 
         fdata = LF.face_flux(phys, flx, wL, wR, Val(Dir), b0)
@@ -75,10 +77,10 @@ end
 
 function _launch_flux_dir!(
         backend, u_desc, f_desc, b0_entries,
-        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
-        phys, lim, flx, beta::Float64,
+        plo::NTuple{3, FT}, dx::NTuple{3, FT},
+        phys, lim, flx, beta::FT,
         vdir::Val{Dir}, vnv::Val{NV}, vnfc::Val{NFC},
-    )::Nothing where {Dir, NV, NFC}
+    )::Nothing where {FT <: AbstractFloat, Dir, NV, NFC}
     n_fabs = f_desc.n_fabs
     n_fabs == 0 && return nothing
     mx, my, mz = Int.(f_desc.max_valid_dims)
@@ -101,13 +103,13 @@ function LF._gpu_compute_fluxes_dir_level!(
     l = lev + 1
     u_desc = cache.u_new[l]
     f_desc = cache.fluxes[l][Dir]
-    plo = AMReX.prob_lo(solver.grid, lev)
-    dx = AMReX.cell_size(solver.grid, lev)
-    phys_dev = _needs_tabulated_b0(solver.phys) ? _with_b0_field(solver.phys, nothing) : solver.phys
+    plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
+    dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
     b0_entries = _needs_tabulated_b0(solver.phys) ? cache.b0_face_descs[l][Dir].entries : nothing
     return _launch_flux_dir!(
         cache.backend, u_desc, f_desc, b0_entries,
-        plo, dx, phys_dev, lim_use, solver.flux_scheme, solver.solver_cfg.limiter_beta,
+        plo, dx, cache.phys_dev, lim_use, solver.flux_scheme,
+        _AMREX_FT(solver.solver_cfg.limiter_beta),
         Val(Dir), Val(LF.nvar(Eq)), Val(LF.nface_comp(solver.phys)),
     )
 end
@@ -123,18 +125,18 @@ end
         d_nbad,
         @Const(check_bad::Bool),
         @Const(max_nz::Int),
-        @Const(plo::NTuple{3, Float64}),
-        @Const(dx::NTuple{3, Float64}),
-        @Const(inv_dx::NTuple{3, Float64}),
-        @Const(dt::Float64),
-        @Const(cfl::Float64),
+        @Const(plo::NTuple{3, FT}),
+        @Const(dx::NTuple{3, FT}),
+        @Const(inv_dx::NTuple{3, FT}),
+        @Const(dt::FT),
+        @Const(cfl::FT),
         @Const(stage::LF.StageInfo),
         phys,
         ::Val{ActiveDirs},
         ::Val{NV},
         ::Val{NF},
         ::Val{NFC},
-    ) where {ActiveDirs, NV, NF, NFC}
+    ) where {FT <: AbstractFloat, ActiveDirs, NV, NF, NFC}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -152,9 +154,10 @@ end
         s = @inbounds cs_arr[i, j, k, 1]
         if Bit.is_true_leaf(s)
             ax1, ax2, ax3 = ActiveDirs
-            ix = ax1 ? inv_dx[1] : 0.0
-            iy = ax2 ? inv_dx[2] : 0.0
-            iz = ax3 ? inv_dx[3] : 0.0
+            z0 = zero(FT)
+            ix = ax1 ? inv_dx[1] : z0
+            iy = ax2 ? inv_dx[2] : z0
+            iz = ax3 ? inv_dx[3] : z0
             inv_dx_eff = (ix, iy, iz)
 
             u0_arr = @inbounds u0_entries[fab_idx].arr
@@ -166,7 +169,7 @@ end
             u0 = @inbounds LF._load_svec(u0_arr, i, j, k, Val(NV))
             uc = @inbounds LF._load_svec(u_arr, i, j, k, Val(NV))
 
-            z_face = zero(SVector{NFC, Float64})
+            z_face = zero(SVector{NFC, FT})
             fx_lo = ax1 ? @inbounds(LF._load_svec(fx_arr, i, j, k, Val(NFC))) : z_face
             fx_hi = ax1 ? @inbounds(LF._load_svec(fx_arr, i + 1, j, k, Val(NFC))) : z_face
             fy_lo = ax2 ? @inbounds(LF._load_svec(fy_arr, i, j, k, Val(NFC))) : z_face
@@ -174,7 +177,7 @@ end
             fz_lo = ax3 ? @inbounds(LF._load_svec(fz_arr, i, j, k, Val(NFC))) : z_face
             fz_hi = ax3 ? @inbounds(LF._load_svec(fz_arr, i, j, k + 1, Val(NFC))) : z_face
 
-            R = SVector{NF, Float64}(
+            R = SVector{NF, FT}(
                 ntuple(
                     n -> -(@inbounds(fx_hi[n]) - @inbounds(fx_lo[n])) * ix -
                         (@inbounds(fy_hi[n]) - @inbounds(fy_lo[n])) * iy -
@@ -186,13 +189,13 @@ end
             dt_cell = dt
             if !stage.is_time_accurate
                 icm = LF.icmax(phys)
-                inv_dt_loc = 0.0
+                inv_dt_loc = zero(FT)
                 ax1 && (inv_dt_loc += max(@inbounds(fx_lo[icm]), @inbounds(fx_hi[icm])) * ix)
                 ax2 && (inv_dt_loc += max(@inbounds(fy_lo[icm]), @inbounds(fy_hi[icm])) * iy)
                 ax3 && (inv_dt_loc += max(@inbounds(fz_lo[icm]), @inbounds(fz_hi[icm])) * iz)
-                dt_cell = inv_dt_loc > 0.0 ? (cfl / inv_dt_loc) : dt
+                dt_cell = inv_dt_loc > z0 ? (cfl / inv_dt_loc) : dt
                 if stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1
-                    dt_cell *= 0.5
+                    dt_cell *= FT(0.5)
                 end
             end
 
@@ -222,10 +225,10 @@ end
 function _launch_update_cells!(
         backend, u0_desc, u_desc, cs_desc, fx_desc, fy_desc, fz_desc, b0_entries,
         d_nbad, check_bad::Bool,
-        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        dt_stage::Float64, cfl::Float64, stage::LF.StageInfo, phys,
+        plo::NTuple{3, FT}, dx::NTuple{3, FT}, inv_dx::NTuple{3, FT},
+        dt_stage::FT, cfl::FT, stage::LF.StageInfo, phys,
         vad::Val{ActiveDirs}, vnv::Val{NV}, vnf::Val{NF}, vnfc::Val{NFC},
-    )::Int where {ActiveDirs, NV, NF, NFC}
+    )::Int where {FT <: AbstractFloat, ActiveDirs, NV, NF, NFC}
     n_fabs = u_desc.n_fabs
     n_fabs == 0 && return 0
     mx, my, mz = Int.(u_desc.max_valid_dims)
@@ -260,16 +263,16 @@ function LF._gpu_update_cells_level!(
     cs_desc = cache.cs[l]
     fx_desc, fy_desc, fz_desc = cache.fluxes[l]
     tab_b0 = _needs_tabulated_b0(solver.phys)
-    phys_dev = tab_b0 ? _with_b0_field(solver.phys, nothing) : solver.phys
     b0_entries = tab_b0 ? cache.b0_cell_descs[l].entries : nothing
-    plo = AMReX.prob_lo(solver.grid, lev)
-    dx = AMReX.cell_size(solver.grid, lev)
-    inv_dx = AMReX.inv_cell_size(solver.grid, lev)
+    plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
+    dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
+    inv_dx = _AMREX_FT.(AMReX.inv_cell_size(solver.grid, lev))
     check_bad = solver.solver_cfg.use_fofc && solver.solver_cfg.n_order > 1
     return _launch_update_cells!(
         cache.backend, u0_desc, u_desc, cs_desc, fx_desc, fy_desc, fz_desc, b0_entries,
         cache.d_nbad, check_bad,
-        plo, dx, inv_dx, dt_stage, solver.solver_cfg.cfl, stage, phys_dev,
+        plo, dx, inv_dx, _AMREX_FT(dt_stage), _AMREX_FT(solver.solver_cfg.cfl),
+        stage, cache.phys_dev,
         Val(ActiveDirs), Val(LF.nvar(Eq)), Val(LF.nflux(Eq)), Val(LF.nface_comp(solver.phys)),
     )
 end
@@ -278,10 +281,10 @@ end
         u_entries,
         @Const(cs_entries),
         @Const(max_nz::Int),
-        @Const(dt::Float64),
+        @Const(dt::FT),
         phys,
         ::Val{NV},
-    ) where {NV}
+    ) where {FT <: AbstractFloat, NV}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -318,11 +321,10 @@ function LF._gpu_after_step_level!(
     n_fabs == 0 && return nothing
     mx, my, mz = Int.(u_desc.max_valid_dims)
     (mx == 0 || my == 0 || mz == 0) && return nothing
-    phys_dev = _needs_tabulated_b0(solver.phys) ? _with_b0_field(solver.phys, nothing) : solver.phys
     mzf = mz * n_fabs
     wg = _choose_wg(mx, my, mzf; max_threads = 128)
     _after_step_kernel!(cache.backend)(
-        u_desc.entries, cs_desc.entries, mz, dt, phys_dev, Val(NV);
+        u_desc.entries, cs_desc.entries, mz, _AMREX_FT(dt), cache.phys_dev, Val(NV);
         ndrange = (mx, my, mzf), workgroupsize = wg,
     )
     return nothing
@@ -338,13 +340,13 @@ end
         @Const(max_nz::Int),
         @Const(n_tot::Int),
         @Const(stride::Int),
-        @Const(plo::NTuple{3, Float64}),
-        @Const(dx::NTuple{3, Float64}),
-        @Const(inv_dx::NTuple{3, Float64}),
+        @Const(plo::NTuple{3, FT}),
+        @Const(dx::NTuple{3, FT}),
+        @Const(inv_dx::NTuple{3, FT}),
         @Const(active::NTuple{3, Bool}),
         phys,
         ::Val{NV},
-    ) where {NV}
+    ) where {FT <: AbstractFloat, NV}
     lid = @index(Local, Linear)
     gid = @index(Group, Linear)
     smem = @localmem Float64 (256,)
@@ -367,7 +369,7 @@ end
                 else
                     phys
                 end
-                r = LF._cell_wave_rate(phys_cell, uc, plo, dx, inv_dx, active, i, j, k)
+                r = Float64(LF._cell_wave_rate(phys_cell, uc, plo, dx, inv_dx, active, i, j, k))
                 r > local_max && (local_max = r)
             end
         end
@@ -403,16 +405,15 @@ function LF._gpu_compute_level_dt(solver::LF.FluidSolver{Eq}, lev::Int)::Float64
         if n_tot > 0
             ngroups = clamp(cld(n_tot, 256), 1, _RED_MAX_GROUPS)
             stride = ngroups * 256
-            plo = AMReX.prob_lo(solver.grid, lev)
-            dx = AMReX.cell_size(solver.grid, lev)
-            inv_dx = AMReX.inv_cell_size(solver.grid, lev)
+            plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
+            dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
+            inv_dx = _AMREX_FT.(AMReX.inv_cell_size(solver.grid, lev))
             active = solver.grid.active_dirs
             tab_b0 = _needs_tabulated_b0(solver.phys)
-            phys_dev = tab_b0 ? _with_b0_field(solver.phys, nothing) : solver.phys
             b0_entries = tab_b0 ? cache.b0_cell_descs[l].entries : nothing
             _dt_reduce_pass1_kernel!(cache.backend)(
                 cache.d_red, u_desc.entries, cs_desc.entries, b0_entries,
-                mx, my, mz, n_tot, stride, plo, dx, inv_dx, active, phys_dev, Val(LF.nvar(Eq));
+                mx, my, mz, n_tot, stride, plo, dx, inv_dx, active, cache.phys_dev, Val(LF.nvar(Eq));
                 ndrange = stride, workgroupsize = 256,
             )
             if ngroups > 1
@@ -458,7 +459,7 @@ end
             cs_arr = cs_entries[fab_idx].arr
             if Bit.is_true_leaf(cs_arr[i, j, k, 1])
                 u_arr = ue.arr
-                ee = LF.max_resistivity_estimate(rmodel, u_arr[i, j, k, irho], u_arr[i, j, k, ip])
+                ee = Float64(LF.max_resistivity_estimate(rmodel, u_arr[i, j, k, irho], u_arr[i, j, k, ip]))
                 ee > local_max && (local_max = ee)
             end
         end
@@ -496,7 +497,8 @@ function LF._gpu_max_resistivity_level(solver::LF.FluidSolver{Eq}, lev::Int, rmo
             stride = ngroups * 256
             _max_resist_pass1_kernel!(cache.backend)(
                 cache.d_red, u_desc.entries, cs_desc.entries,
-                mx, my, mz, n_tot, stride, LF.iRho(Eq), LF.iP(Eq), rmodel;
+                mx, my, mz, n_tot, stride, LF.iRho(Eq), LF.iP(Eq),
+                LF._to_precision(_AMREX_FT, rmodel);
                 ndrange = stride, workgroupsize = 256,
             )
             if ngroups > 1

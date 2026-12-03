@@ -415,99 +415,113 @@ else
             AMReX.amrex_init(false)
         end
         try
-            tmpdir = mktempdir()
-            cpu_ref_path = joinpath(tmpdir, "cpu_ref.jls")
-            pkg_dir = dirname(@__DIR__)
-            env = copy(ENV)
-            for k in collect(keys(env))
-                (startswith(k, "PMIX_") || startswith(k, "OMPI_") || startswith(k, "PMI_")) && delete!(env, k)
+            cpu_res = if haskey(ENV, "LINGXIAO_GPU_PARITY_REF")
+                open(deserialize, ENV["LINGXIAO_GPU_PARITY_REF"])
+            else
+                tmpdir = mktempdir()
+                cpu_ref_path = joinpath(tmpdir, "cpu_ref.jls")
+                pkg_dir = dirname(@__DIR__)
+                env = copy(ENV)
+                for k in collect(keys(env))
+                    (startswith(k, "PMIX_") || startswith(k, "OMPI_") || startswith(k, "PMI_")) && delete!(env, k)
+                end
+                env["LINGXIAO_GPU_PARITY_OUT"] = cpu_ref_path
+                env["JULIA_NUM_PRECOMPILE_TASKS"] = "2"
+                env["OMP_NUM_THREADS"] = "1"
+                env["OPENBLAS_NUM_THREADS"] = "1"
+                delete!(env, "JULIA_PROJECT")
+                cmd = setenv(`$(Base.julia_cmd()) --startup-file=no --project=$(pkg_dir) $(@__FILE__)`, env)
+                run(cmd)
+                ref = open(deserialize, cpu_ref_path)
+                rm(tmpdir; recursive = true, force = true)
+                ref
             end
-            env["LINGXIAO_GPU_PARITY_OUT"] = cpu_ref_path
-            env["JULIA_NUM_PRECOMPILE_TASKS"] = "2"
-            env["OMP_NUM_THREADS"] = "1"
-            env["OPENBLAS_NUM_THREADS"] = "1"
-            delete!(env, "JULIA_PROJECT")
-            cmd = setenv(`$(Base.julia_cmd()) --startup-file=no --project=$(pkg_dir) $(@__FILE__)`, env)
-            run(cmd)
-            cpu_res = open(deserialize, cpu_ref_path)
             gpu_res = _collect_parity_results()
-            rm(tmpdir; recursive = true, force = true)
+
+            is_sp = AMReX.AMREX_REAL_TYPE === Float32
+            tol_exp = is_sp ? 5.0e-4 : 1.0e-12
+            tol_divb = is_sp ? 1.0e-5 : 1.0e-13
+            tol_chk = is_sp ? 1.0e-6 : 1.0e-14
+            tol_semi_r = is_sp ? 2.0e-4 : 1.0e-8
+            tol_semi_a = is_sp ? 2.0e-4 : 1.0e-10
+            tol_imp_r = is_sp ? 2.0e-3 : 1.0e-8
+            tol_imp_a = is_sp ? 2.0e-3 : 1.0e-9
 
             @testset "ScalarEq AMR & Subcycling" begin
                 g = gpu_res["scalar"]; c = cpu_res["scalar"]
                 @test g.nlev == c.nlev
-                @test isapprox(g.u0, c.u0; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(g.tot.mass, c.tot.mass; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(g.pt, c.pt; rtol = 1.0e-12, atol = 1.0e-12)
+                @test isapprox(g.u0, c.u0; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(g.tot.mass, c.tot.mass; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(g.pt, c.pt; rtol = tol_exp, atol = tol_exp)
             end
 
             @testset "MhdEq All Fluxes & Limiters" begin
                 for tag in ("rusanov_first", "linde_minmod", "sokolov_mc", "hlld_mc3", "linde_weno3", "hlld_wenoz5", "linde_ppm")
                     g = gpu_res["mhd_" * tag]; c = cpu_res["mhd_" * tag]
-                    @test isapprox(g.u, c.u; rtol = 1.0e-12, atol = 1.0e-12)
-                    @test isapprox(g.tot.total_energy, c.tot.total_energy; rtol = 1.0e-12, atol = 1.0e-12)
+                    @test isapprox(g.u, c.u; rtol = tol_exp, atol = tol_exp)
+                    @test isapprox(g.tot.total_energy, c.tot.total_energy; rtol = tol_exp, atol = tol_exp)
                 end
             end
 
             @testset "All Plasma Equation Families" begin
                 for k in ("mhd_hyp", "mhd_pe", "mhd_aniso", "mhd_ms", "multiion", "fivemom", "sixmom", "tenmom")
                     g = gpu_res[k]; c = cpu_res[k]
-                    @test isapprox(g.u, c.u; rtol = 1.0e-12, atol = 1.0e-12)
-                    @test isapprox(g.tot.mass, c.tot.mass; rtol = 1.0e-12, atol = 1.0e-12)
+                    @test isapprox(g.u, c.u; rtol = tol_exp, atol = tol_exp)
+                    @test isapprox(g.tot.mass, c.tot.mass; rtol = tol_exp, atol = tol_exp)
                 end
             end
 
             @testset "BCs, SolarWindTable, SphericalHarmonicField B0 & Diagnostics" begin
                 g = gpu_res["bc_sh_b0"]; c = cpu_res["bc_sh_b0"]
-                @test isapprox(g.u, c.u; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(g.tot.total_energy, c.tot.total_energy; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(g.pt, c.pt; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(g.gmag, c.gmag; rtol = 1.0e-12, atol = 1.0e-12)
+                @test isapprox(g.u, c.u; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(g.tot.total_energy, c.tot.total_energy; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(g.pt, c.pt; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(g.gmag, c.gmag; rtol = tol_exp, atol = tol_exp)
             end
 
             @testset "CT divB, Hall/Resistivity & FOFC" begin
                 gct = gpu_res["ct"]; cct = cpu_res["ct"]
-                @test gct.divb < 1.0e-13
-                @test isapprox(gct.u, cct.u; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(gct.tot.b_energy, cct.tot.b_energy; rtol = 1.0e-12, atol = 1.0e-12)
+                @test gct.divb < tol_divb
+                @test isapprox(gct.u, cct.u; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(gct.tot.b_energy, cct.tot.b_energy; rtol = tol_exp, atol = tol_exp)
 
                 ghf = gpu_res["hall_fofc"]; chf = cpu_res["hall_fofc"]
-                @test isapprox(ghf.u, chf.u; rtol = 1.0e-12, atol = 1.0e-12)
+                @test isapprox(ghf.u, chf.u; rtol = tol_exp, atol = tol_exp)
             end
 
             @testset "Dynamic AMR Regrid & Subcycling Reflux" begin
                 g = gpu_res["amr_mhd"]; c = cpu_res["amr_mhd"]
                 @test g.nlev == c.nlev
-                @test isapprox(g.u0, c.u0; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(g.tot.mass, c.tot.mass; rtol = 1.0e-12, atol = 1.0e-12)
+                @test isapprox(g.u0, c.u0; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(g.tot.mass, c.tot.mass; rtol = tol_exp, atol = tol_exp)
             end
 
             @testset "Semi-Implicit Resistivity (:gmres & :mlmg)" begin
                 for k in ("semi_gmres", "semi_mlmg")
                     g = gpu_res[k]; c = cpu_res[k]
                     @test g.conv
-                    @test isapprox(g.u, c.u; rtol = 1.0e-8, atol = 1.0e-10)
+                    @test isapprox(g.u, c.u; rtol = tol_semi_r, atol = tol_semi_a)
                 end
             end
 
             @testset "Implicit BDF2 & Part-Implicit Newton-Krylov" begin
                 gi = gpu_res["implicit_bdf2"]; ci = cpu_res["implicit_bdf2"]
                 @test gi.conv
-                @test isapprox(gi.u, ci.u; rtol = 1.0e-8, atol = 1.0e-9)
+                @test isapprox(gi.u, ci.u; rtol = tol_imp_r, atol = tol_imp_a)
 
                 gp = gpu_res["part_implicit"]; cp = cpu_res["part_implicit"]
                 @test gp.conv
                 @test gp.nimpl == cp.nimpl
-                @test isapprox(gp.u, cp.u; rtol = 1.0e-8, atol = 1.0e-9)
+                @test isapprox(gp.u, cp.u; rtol = tol_imp_r, atol = tol_imp_a)
             end
 
             @testset "PIC Coupling, Exosphere, Ionosphere & I/O" begin
                 g = gpu_res["coupling_io"]; c = cpu_res["coupling_io"]
                 @test g.idl_ok
-                @test isapprox(g.dstB, c.dstB; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(g.dstM, c.dstM; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(g.u, c.u; rtol = 1.0e-12, atol = 1.0e-12)
-                @test isapprox(g.u_chk, g.u; rtol = 1.0e-14, atol = 1.0e-14)
+                @test isapprox(g.dstB, c.dstB; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(g.dstM, c.dstM; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(g.u, c.u; rtol = tol_exp, atol = tol_exp)
+                @test isapprox(g.u_chk, g.u; rtol = tol_chk, atol = tol_chk)
             end
         finally
             if did_init && AMReX.amrex_initialized()

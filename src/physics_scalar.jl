@@ -8,10 +8,12 @@ Supertype for equation-specific physics functors implementing `cons_to_prim`, `f
 """
 abstract type AbstractPhysics{Eq <: AbstractEquation} end
 
+@inline _to_precision(::Type{FT}, p) where {FT <: AbstractFloat} = p
+
 @inline face_flux(
     phys::AbstractPhysics, scheme::AbstractFluxScheme,
-    wL, wR, ::Val{Dir}, b0::NTuple{3, Float64},
-) where {Dir} = face_flux(phys, scheme, wL, wR, Dir, b0)
+    wL, wR, ::Val{Dir}, b0::NTuple{3, T},
+) where {Dir, T <: AbstractFloat} = face_flux(phys, scheme, wL, wR, Dir, b0)
 
 """
     StageInfo
@@ -27,55 +29,67 @@ end
 
 @inline add_to_old_state(st::StageInfo)::Bool = st.is_half_step || st.n_stage == 1
 
-@inline function rk_old_weight(st::StageInfo)::Float64
-    st.n_stage == 2 && return 0.5
-    return st.i_stage == 2 ? 0.75 : (1.0 / 3.0)
+@inline function rk_old_weight(::Type{T}, st::StageInfo)::T where {T <: AbstractFloat}
+    st.n_stage == 2 && return T(0.5)
+    return st.i_stage == 2 ? T(0.75) : T(1 / 3)
 end
+
+@inline rk_old_weight(st::StageInfo)::Float64 = rk_old_weight(Float64, st)
 
 """
     ScalarPhysics(; velocity=(1.0, 0.0, 0.0))
 
 Passive scalar advection with uniform velocity `(ux, uy, uz)` and upwind flux.
 """
-Base.@kwdef struct ScalarPhysics <: AbstractPhysics{ScalarEq}
-    velocity::NTuple{3, Float64} = (1.0, 0.0, 0.0)
+struct ScalarPhysics{FT <: AbstractFloat} <: AbstractPhysics{ScalarEq}
+    velocity::NTuple{3, FT}
 end
+
+ScalarPhysics(; velocity::NTuple{3, Real} = (1.0, 0.0, 0.0)) =
+    ScalarPhysics{Float64}((Float64(velocity[1]), Float64(velocity[2]), Float64(velocity[3])))
+
+@inline _to_precision(::Type{FT}, p::ScalarPhysics{FT}) where {FT <: AbstractFloat} = p
+@inline _to_precision(::Type{FT}, p::ScalarPhysics) where {FT <: AbstractFloat} =
+    ScalarPhysics{FT}((FT(p.velocity[1]), FT(p.velocity[2]), FT(p.velocity[3])))
 
 @inline nface_comp(::ScalarPhysics)::Int = 2
 @inline icmax(::ScalarPhysics)::Int = 2
 @inline has_b0(::ScalarPhysics)::Bool = false
 @inline has_after_step(::ScalarPhysics)::Bool = false
-@inline eval_b0(::ScalarPhysics, x::Float64, y::Float64, z::Float64)::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+@inline eval_b0(
+    ::ScalarPhysics{T}, ::T, ::T, ::T,
+) where {T <: AbstractFloat} = (zero(T), zero(T), zero(T))
 
-@inline function cons_to_prim(::ScalarPhysics, u::SVector{1, Float64})::SVector{1, Float64}
+@inline function cons_to_prim(::ScalarPhysics{T}, u::SVector{1, T})::SVector{1, T} where {T <: AbstractFloat}
     return u
 end
 
 @inline function face_flux(
-        phys::ScalarPhysics, ::AbstractFluxScheme,
-        wL::SVector{1, Float64}, wR::SVector{1, Float64},
-        dir::Int, b0::NTuple{3, Float64},
-    )::SVector{2, Float64}
+        phys::ScalarPhysics{T}, ::AbstractFluxScheme,
+        wL::SVector{1, T}, wR::SVector{1, T},
+        dir::Int, b0::NTuple{3, T},
+    )::SVector{2, T} where {T <: AbstractFloat}
     u = phys.velocity[dir]
     c = abs(u)
     fL = u * wL[1]
     fR = u * wR[1]
-    flx = 0.5 * (fL + fR) - 0.5 * c * (wR[1] - wL[1])
-    return SVector{2, Float64}(flx, c)
+    half = T(0.5)
+    flx = half * (fL + fR) - half * c * (wR[1] - wL[1])
+    return SVector{2, T}(flx, c)
 end
 
 @inline function update_cell(
-        ::ScalarPhysics,
-        u0::SVector{1, Float64}, u::SVector{1, Float64}, R::SVector{1, Float64},
-        face_lo::NTuple{3, SVector{2, Float64}}, face_hi::NTuple{3, SVector{2, Float64}},
-        inv_dx::NTuple{3, Float64}, xyz::NTuple{3, Float64},
-        dt::Float64, stage::StageInfo,
-    )::Tuple{SVector{1, Float64}, Bool}
+        ::ScalarPhysics{T},
+        u0::SVector{1, T}, u::SVector{1, T}, R::SVector{1, T},
+        face_lo::NTuple{3, SVector{2, T}}, face_hi::NTuple{3, SVector{2, T}},
+        inv_dx::NTuple{3, T}, xyz::NTuple{3, T},
+        dt::T, stage::StageInfo,
+    )::Tuple{SVector{1, T}, Bool} where {T <: AbstractFloat}
     add_old = add_to_old_state(stage)
     unew = (add_old ? u0[1] : u[1]) + dt * R[1]
     if !add_old && stage.i_stage > 1
-        c1 = rk_old_weight(stage)
-        unew = c1 * u0[1] + (1.0 - c1) * unew
+        c1 = rk_old_weight(T, stage)
+        unew = c1 * u0[1] + (one(T) - c1) * unew
     end
-    return SVector{1, Float64}(unew), isnan(unew)
+    return SVector{1, T}(unew), isnan(unew)
 end

@@ -15,26 +15,26 @@ BATS-R-US `SixMoment`:
 - Post-step `fix_anisotropy` relaxation: global relaxation plus firehose, mirror, and
   ion-cyclotron kinetic instability bounds (constant or growth-rate-based gyrofrequency `τ`)
 """
-struct SixMomentPhysics{NF, NV} <: AbstractPhysics{SixMomentEq{NF}}
-    gamma::SVector{NF, Float64}
-    gamma_m1::SVector{NF, Float64}
-    inv_gamma_m1::SVector{NF, Float64}
-    q_over_m::SVector{NF, Float64}
-    mass_per_charge::SVector{NF, Float64}
-    c_light::Float64
-    c_light2::Float64
-    inv_c_light2::Float64
-    hyp_decay::Float64
+struct SixMomentPhysics{NF, NV, FT <: AbstractFloat} <: AbstractPhysics{SixMomentEq{NF}}
+    gamma::SVector{NF, FT}
+    gamma_m1::SVector{NF, FT}
+    inv_gamma_m1::SVector{NF, FT}
+    q_over_m::SVector{NF, FT}
+    mass_per_charge::SVector{NF, FT}
+    c_light::FT
+    c_light2::FT
+    inv_c_light2::FT
+    hyp_decay::FT
     use_point_implicit::Bool
-    beta_point_impl::Float64
+    beta_point_impl::FT
     use_non_conservative::Bool
     use_divb_source::Bool
     use_constant_tau::SVector{NF, Bool}
-    tau_instability::SVector{NF, Float64}
-    tau_global::SVector{NF, Float64}
-    rho_min::Float64
-    p_min::Float64
-    fixed_state::SVector{NV, Float64}
+    tau_instability::SVector{NF, FT}
+    tau_global::SVector{NF, FT}
+    rho_min::FT
+    p_min::FT
+    fixed_state::SVector{NV, FT}
 end
 
 @inline function _to_fluid_svec(::Type{T}, val, ::Val{NF})::SVector{NF, T} where {T, NF}
@@ -74,13 +74,43 @@ function SixMomentPhysics(
         _default_sixmom_prim(SixMomentEq{NF}) :
         SVector{nv, Float64}(fixed_state)
     c2 = c_light * c_light
-    return SixMomentPhysics{NF, nv}(
+    return SixMomentPhysics{NF, nv, Float64}(
         g_vec, gm1, igm1, qm, mpc,
         c_light, c2, 1.0 / c2,
         hyp_decay, use_point_implicit, beta_point_impl,
         use_non_conservative, use_divb_source,
         uct, t_inst, t_glob,
         rho_min, p_min, fstate,
+    )
+end
+
+@inline _to_precision(
+    ::Type{FT}, phys::SixMomentPhysics{NF, NV, FT},
+) where {NF, NV, FT <: AbstractFloat} = phys
+
+@inline function _to_precision(
+        ::Type{FT}, phys::SixMomentPhysics{NF, NV},
+    ) where {NF, NV, FT <: AbstractFloat}
+    return SixMomentPhysics{NF, NV, FT}(
+        SVector{NF, FT}(phys.gamma),
+        SVector{NF, FT}(phys.gamma_m1),
+        SVector{NF, FT}(phys.inv_gamma_m1),
+        SVector{NF, FT}(phys.q_over_m),
+        SVector{NF, FT}(phys.mass_per_charge),
+        FT(phys.c_light),
+        FT(phys.c_light2),
+        FT(phys.inv_c_light2),
+        FT(phys.hyp_decay),
+        phys.use_point_implicit,
+        FT(phys.beta_point_impl),
+        phys.use_non_conservative,
+        phys.use_divb_source,
+        phys.use_constant_tau,
+        SVector{NF, FT}(phys.tau_instability),
+        SVector{NF, FT}(phys.tau_global),
+        FT(phys.rho_min),
+        FT(phys.p_min),
+        SVector{NV, FT}(phys.fixed_state),
     )
 end
 
@@ -105,30 +135,38 @@ end
 @inline _sixmom_iuavg(::SixMomentPhysics{NF}, f::Int, k::Int) where {NF} = nflux(SixMomentEq{NF}) + 2 + NF + 3 * (f - 1) + k
 @inline has_b0(::SixMomentPhysics)::Bool = false
 @inline has_after_step(::SixMomentPhysics)::Bool = true
-@inline eval_b0(::SixMomentPhysics, ::Float64, ::Float64, ::Float64)::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+@inline eval_b0(
+    ::SixMomentPhysics{NF, NV, FT}, ::FT, ::FT, ::FT,
+) where {NF, NV, FT <: AbstractFloat} = (zero(FT), zero(FT), zero(FT))
 
-@inline function cons_to_prim(::SixMomentPhysics{NF, NV}, u::SVector{NV, Float64})::SVector{NV, Float64} where {NF, NV}
+@inline function cons_to_prim(
+        ::SixMomentPhysics{NF, NV, FT}, u::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
     Eq = SixMomentEq{NF}
-    w = MVector{NV, Float64}(u)
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+    o1 = one(FT)
+    w = MVector{NV, FT}(u)
     @inbounds for f in 1:NF
-        inv_r = 1.0 / max(1.0e-30, u[iFluidRho(Eq, f)])
+        inv_r = o1 / max(tiny, u[iFluidRho(Eq, f)])
         w[iFluidMx(Eq, f)] = u[iFluidMx(Eq, f)] * inv_r
         w[iFluidMy(Eq, f)] = u[iFluidMy(Eq, f)] * inv_r
         w[iFluidMz(Eq, f)] = u[iFluidMz(Eq, f)] * inv_r
     end
-    return SVector{NV, Float64}(w)
+    return SVector{NV, FT}(w)
 end
 
-@inline function prim_to_cons_state(::SixMomentPhysics{NF, NV}, w::SVector{NV, Float64})::SVector{NV, Float64} where {NF, NV}
+@inline function prim_to_cons_state(
+        ::SixMomentPhysics{NF, NV, FT}, w::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
     Eq = SixMomentEq{NF}
-    u = MVector{NV, Float64}(w)
+    u = MVector{NV, FT}(w)
     @inbounds for f in 1:NF
         rho = w[iFluidRho(Eq, f)]
         u[iFluidMx(Eq, f)] = rho * w[iFluidMx(Eq, f)]
         u[iFluidMy(Eq, f)] = rho * w[iFluidMy(Eq, f)]
         u[iFluidMz(Eq, f)] = rho * w[iFluidMz(Eq, f)]
     end
-    return SVector{NV, Float64}(u)
+    return SVector{NV, FT}(u)
 end
 
 @inline _fixed_boundary_cons(phys::SixMomentPhysics) = prim_to_cons_state(phys, phys.fixed_state)
@@ -155,21 +193,25 @@ Compute the six-moment physical flux `F` and conservative flux state `U` (length
 along coordinate direction `dir ∈ (1, 2, 3)`.
 """
 @inline function physical_flux(
-        phys::SixMomentPhysics{NF, NV}, w::SVector{NV, Float64},
-        dir::Int, b0::NTuple{3, Float64} = (0.0, 0.0, 0.0),
-    ) where {NF, NV}
+        phys::SixMomentPhysics{NF, NV, FT}, w::SVector{NV, FT},
+        dir::Int, b0::NTuple{3, FT} = (zero(FT), zero(FT), zero(FT)),
+    ) where {NF, NV, FT <: AbstractFloat}
     Eq = SixMomentEq{NF}
     NFLX = nflux(Eq)
-    F = MVector{NFLX, Float64}(undef)
-    U = MVector{NFLX, Float64}(undef)
-    fill!(F, 0.0)
+    z0 = zero(FT)
+    o1 = one(FT)
+    half = FT(0.5)
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+    F = MVector{NFLX, FT}(undef)
+    U = MVector{NFLX, FT}(undef)
+    fill!(F, z0)
     @inbounds for n in 1:NV
         U[n] = w[n]
     end
 
-    nx = dir == 1 ? 1.0 : 0.0
-    ny = dir == 2 ? 1.0 : 0.0
-    nz = dir == 3 ? 1.0 : 0.0
+    nx = dir == 1 ? o1 : z0
+    ny = dir == 2 ? o1 : z0
+    nz = dir == 3 ? o1 : z0
 
     bx = w[iBx(Eq)]; by = w[iBy(Eq)]; bz = w[iBz(Eq)]
     ex = w[iEx(Eq)]; ey = w[iEy(Eq)]; ez = w[iEz(Eq)]
@@ -178,7 +220,7 @@ along coordinate direction `dir ∈ (1, 2, 3)`.
     fbx = bx + b0[1]; fby = by + b0[2]; fbz = bz + b0[3]
     fb2 = fbx * fbx + fby * fby + fbz * fbz
     fbn = dir == 1 ? fbx : (dir == 2 ? fby : fbz)
-    inv_fb2 = fb2 > 0.0 ? (1.0 / max(1.0e-30, fb2)) : 0.0
+    inv_fb2 = fb2 > z0 ? (o1 / max(tiny, fb2)) : z0
 
     @inbounds for f in 1:NF
         ir = iFluidRho(Eq, f)
@@ -192,13 +234,12 @@ along coordinate direction `dir ∈ (1, 2, 3)`.
         rho_un = rho * un
 
         U[imx] = rho * ux; U[imy] = rho * uy; U[imz] = rho * uz
-        e_hd = phys.inv_gamma_m1[f] * pr + 0.5 * rho * (ux * ux + uy * uy + uz * uz)
+        e_hd = phys.inv_gamma_m1[f] * pr + half * rho * (ux * ux + uy * uy + uz * uz)
         U[NV + f] = e_hd
 
         # Gyrotropic pressure tensor P = p_perp I + (p_par - p_perp) b b
-        # p_perp = (3p - p_par)/2 = p + 0.5*(p - p_par), p_par - p_perp = 1.5*(p_par - p)
-        p_perp = pr + 0.5 * (pr - ppar)
-        dp_per_b = 1.5 * (ppar - pr) * fbn * inv_fb2
+        p_perp = pr + half * (pr - ppar)
+        dp_per_b = FT(1.5) * (ppar - pr) * fbn * inv_fb2
 
         F[ir] = rho_un
         F[imx] = rho_un * ux + p_perp * nx + fbx * dp_per_b
@@ -210,8 +251,6 @@ along coordinate direction `dir ∈ (1, 2, 3)`.
     end
 
     # Symmetric GLM Maxwell fluxes:
-    #   ∂B/∂t + ∇×E + c ∇HypB = 0,       ∂HypB/∂t + c ∇·B = 0
-    #   ∂E/∂t - c^2 ∇×B + c ∇HypE = -c^2 J, ∂HypE/∂t + c ∇·E = c^3 ρ_q
     c = phys.c_light; c2 = phys.c_light2
     F[iBx(Eq)] = ny * ez - nz * ey + c * nx * hb
     F[iBy(Eq)] = nz * ex - nx * ez + c * ny * hb
@@ -224,60 +263,72 @@ along coordinate direction `dir ∈ (1, 2, 3)`.
     F[iHypB(Eq)] = c * bn
     F[iHypE(Eq)] = c * en
 
-    return SVector{NFLX, Float64}(F), SVector{NFLX, Float64}(U)
+    return SVector{NFLX, FT}(F), SVector{NFLX, FT}(U)
 end
 
 # Per-fluid anisotropic CGL acoustic speed along direction `dir`
 @inline function _sixmom_fluid_cs(
-        phys::SixMomentPhysics{NF, NV}, w::SVector{NV, Float64}, f::Int,
-        dir::Int, b0::NTuple{3, Float64},
-    )::Float64 where {NF, NV}
+        phys::SixMomentPhysics{NF, NV, FT}, w::SVector{NV, FT}, f::Int,
+        dir::Int, b0::NTuple{3, FT},
+    )::FT where {NF, NV, FT <: AbstractFloat}
     Eq = SixMomentEq{NF}
-    rho = max(1.0e-30, w[iFluidRho(Eq, f)])
-    p = max(0.0, w[iFluidP(Eq, f)])
-    ppar = clamp(w[iFluidPpar(Eq, f)], 0.0, 3.0 * p)
-    pperp = 0.5 * (3.0 * p - ppar)
+    z0 = zero(FT)
+    o1 = one(FT)
+    two = FT(2)
+    three = FT(3)
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+    rho = max(tiny, w[iFluidRho(Eq, f)])
+    p = max(z0, w[iFluidP(Eq, f)])
+    ppar = clamp(w[iFluidPpar(Eq, f)], z0, three * p)
+    pperp = FT(0.5) * (three * p - ppar)
     fbx = w[iBx(Eq)] + b0[1]; fby = w[iBy(Eq)] + b0[2]; fbz = w[iBz(Eq)] + b0[3]
     fb2 = fbx * fbx + fby * fby + fbz * fbz
-    if fb2 > 0.0
+    if fb2 > z0
         fbn = dir == 1 ? fbx : (dir == 2 ? fby : fbz)
         bn2_b2 = (fbn * fbn) / fb2
-        # Directional CGL sound speed upper bound (exact parallel 3*ppar/rho, perpendicular 2*pperp/rho)
         cs2 = max(
-            3.0 * ppar * bn2_b2 + 2.0 * pperp * (1.0 - bn2_b2),
-            pperp * bn2_b2 + 2.0 * pperp * (1.0 - bn2_b2),
+            three * ppar * bn2_b2 + two * pperp * (o1 - bn2_b2),
+            pperp * bn2_b2 + two * pperp * (o1 - bn2_b2),
         ) / rho
-        return sqrt(max(0.0, cs2))
+        return sqrt(max(z0, cs2))
     else
-        return sqrt(max(0.0, max(phys.gamma[f] * p, 3.0 * ppar, 2.0 * pperp) / rho))
+        return sqrt(max(z0, max(phys.gamma[f] * p, three * ppar, two * pperp) / rho))
     end
 end
 
 # Anisotropic Boris fast magnetosonic speed (matching FLX FiveMomentPhysics::boris_cmax)
 @inline function _sixmom_boris_cmax(
-        phys::SixMomentPhysics{NF, NV}, w::SVector{NV, Float64},
-        dir::Int, b0::NTuple{3, Float64},
-    )::Float64 where {NF, NV}
+        phys::SixMomentPhysics{NF, NV, FT}, w::SVector{NV, FT},
+        dir::Int, b0::NTuple{3, FT},
+    )::FT where {NF, NV, FT <: AbstractFloat}
     Eq = SixMomentEq{NF}
-    inv_rho = 1.0 / max(1.0e-30, w[iFluidRho(Eq, 1)])
-    p_tot = 0.0
-    ppar_tot = 0.0
+    z0 = zero(FT)
+    o1 = one(FT)
+    half = FT(0.5)
+    two = FT(2)
+    three = FT(3)
+    four = FT(4)
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+    inv_rho = o1 / max(tiny, w[iFluidRho(Eq, 1)])
+    p_tot = z0
+    ppar_tot = z0
     @inbounds for f in 1:NF
-        p_tot += max(0.0, w[iFluidP(Eq, f)])
-        ppar_tot += clamp(w[iFluidPpar(Eq, f)], 0.0, 3.0 * max(0.0, w[iFluidP(Eq, f)]))
+        pf = max(z0, w[iFluidP(Eq, f)])
+        p_tot += pf
+        ppar_tot += clamp(w[iFluidPpar(Eq, f)], z0, three * pf)
     end
     fbx = w[iBx(Eq)] + b0[1]; fby = w[iBy(Eq)] + b0[2]; fbz = w[iBz(Eq)] + b0[3]
     fb2 = fbx * fbx + fby * fby + fbz * fbz
     fbn = dir == 1 ? fbx : (dir == 2 ? fby : fbz)
 
-    if fb2 > 0.0
-        pperp_tot = 0.5 * (3.0 * p_tot - ppar_tot)
+    if fb2 > z0
+        pperp_tot = half * (three * p_tot - ppar_tot)
         bn_inv_b2 = (fbn * fbn) / fb2
-        sound2 = inv_rho * (2.0 * pperp_tot + (2.0 * ppar_tot - pperp_tot) * bn_inv_b2)
+        sound2 = inv_rho * (two * pperp_tot + (two * ppar_tot - pperp_tot) * bn_inv_b2)
         is_aniso = true
     else
         pperp_tot = p_tot
-        bn_inv_b2 = 0.0
+        bn_inv_b2 = z0
         sound2 = inv_rho * phys.gamma[1] * p_tot
         is_aniso = false
     end
@@ -285,9 +336,9 @@ end
     alfven2 = inv_rho * fb2
     alfven2_n = inv_rho * (fbn * fbn)
     un = dir == 1 ? w[iFluidMx(Eq, 1)] : (dir == 2 ? w[iFluidMy(Eq, 1)] : w[iFluidMz(Eq, 1)])
-    gamma_a2 = 1.0 / (1.0 + alfven2 * phys.inv_c_light2)
-    gamma_u2 = max(0.0, 1.0 - gamma_a2 * un * un * phys.inv_c_light2)
-    sound2_boris = sound2 * gamma_a2 * (1.0 + alfven2_n * phys.inv_c_light2)
+    gamma_a2 = o1 / (o1 + alfven2 * phys.inv_c_light2)
+    gamma_u2 = max(z0, o1 - gamma_a2 * un * un * phys.inv_c_light2)
+    sound2_boris = sound2 * gamma_a2 * (o1 + alfven2_n * phys.inv_c_light2)
     alfven2_boris = alfven2 * gamma_a2 * gamma_u2
     alfven2_n_boris = alfven2_n * gamma_a2 * gamma_u2
     fast2 = sound2_boris + alfven2_boris
@@ -297,39 +348,41 @@ end
         pa_r = ppar_tot * inv_rho
         sqrt(
             max(
-                0.0,
-                fast2 * fast2 + 4.0 * (
-                    pp_r * pp_r * bn_inv_b2 * (1.0 - bn_inv_b2) -
-                        3.0 * pa_r * pp_r * bn_inv_b2 * (2.0 - bn_inv_b2) +
-                        3.0 * (pa_r * bn_inv_b2)^2 -
-                        3.0 * pa_r * alfven2_n_boris
+                z0,
+                fast2 * fast2 + four * (
+                    pp_r * pp_r * bn_inv_b2 * (o1 - bn_inv_b2) -
+                        three * pa_r * pp_r * bn_inv_b2 * (two - bn_inv_b2) +
+                        three * (pa_r * bn_inv_b2)^2 -
+                        three * pa_r * alfven2_n_boris
                 ),
             ),
         )
     else
-        sqrt(max(0.0, fast2 * fast2 - 4.0 * sound2 * alfven2_n_boris))
+        sqrt(max(z0, fast2 * fast2 - four * sound2 * alfven2_n_boris))
     end
-    fast = sqrt(0.5 * (fast2 + discr))
-    slow = sqrt(0.5 * max(0.0, fast2 - discr))
+    fast = sqrt(half * (fast2 + discr))
+    slow = sqrt(half * max(z0, fast2 - discr))
     un_boris = un * gamma_a2
     return max(abs(un_boris) + fast, abs(un) + slow)
 end
 
 @inline function face_flux(
-        phys::SixMomentPhysics{NF, NV}, ::Flx,
-        wL::SVector{NV, Float64}, wR::SVector{NV, Float64},
-        dir::Int, b0::NTuple{3, Float64},
-    ) where {NF, NV, Flx <: AbstractFluxScheme}
+        phys::SixMomentPhysics{NF, NV, FT}, ::Flx,
+        wL::SVector{NV, FT}, wR::SVector{NV, FT},
+        dir::Int, b0::NTuple{3, FT},
+    ) where {NF, NV, FT <: AbstractFloat, Flx <: AbstractFluxScheme}
     Eq = SixMomentEq{NF}
-    NFLX = nflux(Eq)
     NFC = nface_comp(phys)
+    z0 = zero(FT)
+    o1 = one(FT)
+    half = FT(0.5)
 
     fL, uL = physical_flux(phys, wL, dir, b0)
     fR, uR = physical_flux(phys, wR, dir, b0)
-    wHat = 0.5 * (wL + wR)
+    wHat = half * (wL + wR)
     c_boris = _sixmom_boris_cmax(phys, wHat, dir, b0)
 
-    out = MVector{NFC, Float64}(undef)
+    out = MVector{NFC, FT}(undef)
     c_max_fluid = c_boris
 
     @inbounds for f in 1:NF
@@ -345,78 +398,82 @@ end
         ie = NV + f
 
         if Flx === LindeFlux
-            sL = min(0.0, unL - csL, unR - csR)
-            sR = max(0.0, unL + csL, unR + csR)
+            sL = min(z0, unL - csL, unR - csR)
+            sR = max(z0, unL + csL, unR + csR)
             denom = sR - sL
-            w_l = denom > 0.0 ? sR / denom : 0.5
-            w_r = 1.0 - w_l
+            w_l = denom > z0 ? sR / denom : half
+            w_r = o1 - w_l
             diff = sR * w_r
             for n in idx0:idx1
                 out[n] = w_r * fR[n] + w_l * fL[n] - diff * (uR[n] - uL[n])
             end
             out[ie] = w_r * fR[ie] + w_l * fL[ie] - diff * (uR[ie] - uL[ie])
         else
-            # Rusanov / Lax-Friedrichs with per-fluid characteristic speed
             c_use = f == 1 ? max(c_f, c_boris) : c_f
             for n in idx0:idx1
-                out[n] = 0.5 * (fL[n] + fR[n] - c_use * (uR[n] - uL[n]))
+                out[n] = half * (fL[n] + fR[n] - c_use * (uR[n] - uL[n]))
             end
-            out[ie] = 0.5 * (fL[ie] + fR[ie] - c_use * (uR[ie] - uL[ie]))
+            out[ie] = half * (fL[ie] + fR[ie] - c_use * (uR[ie] - uL[ie]))
         end
     end
 
     # Exact upwind Riemann solver for linear GLM Maxwell equations (eigenvalues ±c)
     c_em = max(phys.c_light, c_max_fluid)
     @inbounds for n in iBx(Eq):iHypE(Eq)
-        out[n] = 0.5 * (fL[n] + fR[n] - c_em * (uR[n] - uL[n]))
+        out[n] = half * (fL[n] + fR[n] - c_em * (uR[n] - uL[n]))
     end
 
     # Auxiliary face averages for cell-centered divergence/gradient sources
     @inbounds begin
         out[icmax(phys)] = c_em
-        out[_sixmom_ibn(phys)] = 0.5 * (wL[iBx(Eq) + dir - 1] + wR[iBx(Eq) + dir - 1])
+        out[_sixmom_ibn(phys)] = half * (wL[iBx(Eq) + dir - 1] + wR[iBx(Eq) + dir - 1])
         for f in 1:NF
             iu_d = iFluidMx(Eq, f) + dir - 1
-            out[_sixmom_iun(phys, f)] = 0.5 * (wL[iu_d] + wR[iu_d])
-            out[_sixmom_iuavg(phys, f, 1)] = 0.5 * (wL[iFluidMx(Eq, f)] + wR[iFluidMx(Eq, f)])
-            out[_sixmom_iuavg(phys, f, 2)] = 0.5 * (wL[iFluidMy(Eq, f)] + wR[iFluidMy(Eq, f)])
-            out[_sixmom_iuavg(phys, f, 3)] = 0.5 * (wL[iFluidMz(Eq, f)] + wR[iFluidMz(Eq, f)])
+            out[_sixmom_iun(phys, f)] = half * (wL[iu_d] + wR[iu_d])
+            out[_sixmom_iuavg(phys, f, 1)] = half * (wL[iFluidMx(Eq, f)] + wR[iFluidMx(Eq, f)])
+            out[_sixmom_iuavg(phys, f, 2)] = half * (wL[iFluidMy(Eq, f)] + wR[iFluidMy(Eq, f)])
+            out[_sixmom_iuavg(phys, f, 3)] = half * (wL[iFluidMz(Eq, f)] + wR[iFluidMz(Eq, f)])
         end
     end
-    return SVector{NFC, Float64}(out)
+    return SVector{NFC, FT}(out)
 end
 
-@inline function _sixmom_energy(phys::SixMomentPhysics{NF, NV}, u, f::Int)::Float64 where {NF, NV}
+@inline function _sixmom_energy(
+        phys::SixMomentPhysics{NF, NV, FT}, u, f::Int,
+    )::FT where {NF, NV, FT <: AbstractFloat}
     Eq = SixMomentEq{NF}
-    rho = max(1.0e-30, u[iFluidRho(Eq, f)])
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+    rho = max(tiny, u[iFluidRho(Eq, f)])
     mx = u[iFluidMx(Eq, f)]; my = u[iFluidMy(Eq, f)]; mz = u[iFluidMz(Eq, f)]
-    return phys.inv_gamma_m1[f] * u[iFluidP(Eq, f)] + 0.5 * (mx * mx + my * my + mz * mz) / rho
+    return phys.inv_gamma_m1[f] * u[iFluidP(Eq, f)] + FT(0.5) * (mx * mx + my * my + mz * mz) / rho
 end
 
 @inline function update_cell(
-        phys::SixMomentPhysics{NF, NV},
-        u0::SVector{NV, Float64}, u::SVector{NV, Float64}, R::SVector{NFLX, Float64},
-        face_lo::NTuple{3, SVector{NFC, Float64}}, face_hi::NTuple{3, SVector{NFC, Float64}},
-        inv_dx::NTuple{3, Float64}, ::NTuple{3, Float64},
-        dt::Float64, stage::StageInfo,
-    )::Tuple{SVector{NV, Float64}, Bool} where {NF, NV, NFLX, NFC}
+        phys::SixMomentPhysics{NF, NV, FT},
+        u0::SVector{NV, FT}, u::SVector{NV, FT}, R::SVector{NFLX, FT},
+        face_lo::NTuple{3, SVector{NFC, FT}}, face_hi::NTuple{3, SVector{NFC, FT}},
+        inv_dx::NTuple{3, FT}, ::NTuple{3, FT},
+        dt::FT, stage::StageInfo,
+    )::Tuple{SVector{NV, FT}, Bool} where {NF, NV, FT <: AbstractFloat, NFLX, NFC}
     Eq = SixMomentEq{NF}
+    z0 = zero(FT)
+    o1 = one(FT)
+    half = FT(0.5)
+    two = FT(2)
+    three = FT(3)
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
     add_old = add_to_old_state(stage)
     base = add_old ? u0 : u
     is_conserv = !phys.use_non_conservative
 
-    src = MVector{NFLX, Float64}(undef)
-    fill!(src, 0.0)
+    src = MVector{NFLX, FT}(undef)
+    fill!(src, z0)
 
-    # 1. Explicit anisotropic pressure sources:
-    #    S[Ppar_f] = -2 Ppar_f (b·∇u_f·b)
-    #    S[P_f]    = (P_f - Ppar_f)(b·∇u_f·b) - (P_f - Ppar_f/3)(∇·u_f)
-    #    Where |B| == 0, the b·∇u·b terms vanish cleanly (FLX BATS-R-US bug fix).
     bx_u = u[iBx(Eq)]; by_u = u[iBy(Eq)]; bz_u = u[iBz(Eq)]
     b_abs = sqrt(bx_u * bx_u + by_u * by_u + bz_u * bz_u)
-    bu_x = b_abs > 0.0 ? bx_u / b_abs : 0.0
-    bu_y = b_abs > 0.0 ? by_u / b_abs : 0.0
-    bu_z = b_abs > 0.0 ? bz_u / b_abs : 0.0
+    bu_x = b_abs > z0 ? bx_u / b_abs : z0
+    bu_y = b_abs > z0 ? by_u / b_abs : z0
+    bu_z = b_abs > z0 ? bz_u / b_abs : z0
 
     @inbounds for f in 1:NF
         i_un = _sixmom_iun(phys, f)
@@ -424,8 +481,8 @@ end
             (face_hi[2][i_un] - face_lo[2][i_un]) * inv_dx[2] +
             (face_hi[3][i_un] - face_lo[3][i_un]) * inv_dx[3]
 
-        bb_grad_u = 0.0
-        if b_abs > 0.0
+        bb_grad_u = z0
+        if b_abs > z0
             iu1 = _sixmom_iuavg(phys, f, 1)
             iu2 = _sixmom_iuavg(phys, f, 2)
             iu3 = _sixmom_iuavg(phys, f, 3)
@@ -443,8 +500,8 @@ end
 
         ipp = iFluidPpar(Eq, f); ip = iFluidP(Eq, f)
         ppar_c = u[ipp]; p_c = u[ip]
-        src[ipp] -= 2.0 * ppar_c * bb_grad_u
-        src[ip] += (p_c - ppar_c) * bb_grad_u - (p_c - ppar_c / 3.0) * div_u
+        src[ipp] -= two * ppar_c * bb_grad_u
+        src[ip] += (p_c - ppar_c) * bb_grad_u - (p_c - ppar_c / three) * div_u
     end
 
     # Optional 8-wave div B source with charge-weighted ion velocity (matching FLX)
@@ -453,24 +510,24 @@ end
         div_b = (face_hi[1][i_bn] - face_lo[1][i_bn]) * inv_dx[1] +
             (face_hi[2][i_bn] - face_lo[2][i_bn]) * inv_dx[2] +
             (face_hi[3][i_bn] - face_lo[3][i_bn]) * inv_dx[3]
-        rq_pos = 0.0
-        jx_pos = 0.0; jy_pos = 0.0; jz_pos = 0.0
+        rq_pos = z0
+        jx_pos = z0; jy_pos = z0; jz_pos = z0
         @inbounds for f in 1:NF
             qm_f = phys.q_over_m[f]
-            if qm_f > 0.0
+            if qm_f > z0
                 rq_pos += qm_f * u[iFluidRho(Eq, f)]
                 jx_pos += qm_f * u[iFluidMx(Eq, f)]
                 jy_pos += qm_f * u[iFluidMy(Eq, f)]
                 jz_pos += qm_f * u[iFluidMz(Eq, f)]
             end
         end
-        if rq_pos > 1.0e-30
-            inv_rq = 1.0 / rq_pos
+        if rq_pos > tiny
+            inv_rq = o1 / rq_pos
             src[iBx(Eq)] -= div_b * jx_pos * inv_rq
             src[iBy(Eq)] -= div_b * jy_pos * inv_rq
             src[iBz(Eq)] -= div_b * jz_pos * inv_rq
         else
-            inv_r1 = 1.0 / max(1.0e-30, u[iFluidRho(Eq, 1)])
+            inv_r1 = o1 / max(tiny, u[iFluidRho(Eq, 1)])
             src[iBx(Eq)] -= div_b * u[iFluidMx(Eq, 1)] * inv_r1
             src[iBy(Eq)] -= div_b * u[iFluidMy(Eq, 1)] * inv_r1
             src[iBz(Eq)] -= div_b * u[iFluidMz(Eq, 1)] * inv_r1
@@ -478,29 +535,29 @@ end
     end
 
     # Charge density source of HypE: (c / ε0) ρ_q = c^3 ∑ (q/m)_f ρ_f
-    rho_q = 0.0
+    rho_q = z0
     @inbounds for f in 1:NF
         rho_q += phys.q_over_m[f] * u[iFluidRho(Eq, f)]
     end
     src[iHypE(Eq)] += phys.c_light * phys.c_light2 * rho_q
 
     # 2. Explicit hyperbolic + explicit source update from `base`
-    unew = MVector{NV, Float64}(undef)
+    unew = MVector{NV, FT}(undef)
     is_bad = false
-    rho_floor = phys.rho_min > 0.0 ? phys.rho_min : 1.0e-30
-    p_floor = phys.p_min > 0.0 ? phys.p_min : 1.0e-30
+    rho_floor = phys.rho_min > z0 ? phys.rho_min : tiny
+    p_floor = phys.p_min > z0 ? phys.p_min : tiny
     @inbounds for n in 1:NV
         unew[n] = base[n] + dt * (R[n] + src[n])
     end
 
     # Conservative hydrodynamic energy update (before point-implicit Lorentz coupling)
-    e_expl = MVector{NF, Float64}(undef)
+    e_expl = MVector{NF, FT}(undef)
     @inbounds for f in 1:NF
         ir = iFluidRho(Eq, f); ip = iFluidP(Eq, f)
-        if !(unew[ir] > 0.0)
+        if !(unew[ir] > z0)
             is_bad = true
             unew[ir] = rho_floor
-        elseif phys.rho_min >= 0.0 && unew[ir] < phys.rho_min
+        elseif phys.rho_min >= z0 && unew[ir] < phys.rho_min
             unew[ir] = rho_floor
         end
         if is_conserv
@@ -508,26 +565,24 @@ end
             e_n = e_b + dt * (R[NV + f] + src[NV + f])
             e_expl[f] = e_n
             mx = unew[iFluidMx(Eq, f)]; my = unew[iFluidMy(Eq, f)]; mz = unew[iFluidMz(Eq, f)]
-            unew[ip] = phys.gamma_m1[f] * (e_n - 0.5 * (mx * mx + my * my + mz * mz) / unew[ir])
+            unew[ip] = phys.gamma_m1[f] * (e_n - half * (mx * mx + my * my + mz * mz) / unew[ir])
         else
             e_expl[f] = _sixmom_energy(phys, unew, f)
         end
     end
 
     # 3. Exact point-implicit Lorentz & current coupling for (M_1..M_NF, E):
-    #    (I - β dt J) (x_new - x_base) = (x_expl - x_base) + dt * J * x_base
-    #    Using B from explicit-updated state `unew` (matching FLX FiveMomentPhysics.h).
     if phys.use_point_implicit
-        beta_stage = (!stage.is_time_accurate || (stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1)) ? 1.0 : phys.beta_point_impl
+        beta_stage = (!stage.is_time_accurate || (stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1)) ? o1 : phys.beta_point_impl
         bx = unew[iBx(Eq)]; by = unew[iBy(Eq)]; bz = unew[iBz(Eq)]
         bdt = beta_stage * dt
 
         ex0 = base[iEx(Eq)]; ey0 = base[iEy(Eq)]; ez0 = base[iEz(Eq)]
-        jx0 = 0.0; jy0 = 0.0; jz0 = 0.0
-        rho_v = MVector{NF, Float64}(undef)
-        rhs_mx = MVector{NF, Float64}(undef)
-        rhs_my = MVector{NF, Float64}(undef)
-        rhs_mz = MVector{NF, Float64}(undef)
+        jx0 = z0; jy0 = z0; jz0 = z0
+        rho_v = MVector{NF, FT}(undef)
+        rhs_mx = MVector{NF, FT}(undef)
+        rhs_my = MVector{NF, FT}(undef)
+        rhs_mz = MVector{NF, FT}(undef)
 
         @inbounds for f in 1:NF
             imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f)
@@ -536,7 +591,6 @@ end
             rho_v[f] = rho_f
             mx0 = base[imx]; my0 = base[imy]; mz0 = base[imz]
 
-            # S_M(x_base) = qm * (rho_f * E_base + M_base × B)
             sx0 = qm * (rho_f * ex0 + my0 * bz - mz0 * by)
             sy0 = qm * (rho_f * ey0 + mz0 * bx - mx0 * bz)
             sz0 = qm * (rho_f * ez0 + mx0 * by - my0 * bx)
@@ -548,8 +602,8 @@ end
         end
 
         dmx, dmy, dmz, (dex, dey, dez) = _solve_lorentz_e_system(
-            bx, by, bz, phys.q_over_m, SVector{NF, Float64}(rho_v),
-            SVector{NF, Float64}(rhs_mx), SVector{NF, Float64}(rhs_my), SVector{NF, Float64}(rhs_mz),
+            bx, by, bz, phys.q_over_m, SVector{NF, FT}(rho_v),
+            SVector{NF, FT}(rhs_mx), SVector{NF, FT}(rhs_my), SVector{NF, FT}(rhs_mz),
             (unew[iEx(Eq)] - ex0) - dt * phys.c_light2 * jx0,
             (unew[iEy(Eq)] - ey0) - dt * phys.c_light2 * jy0,
             (unew[iEz(Eq)] - ez0) - dt * phys.c_light2 * jz0,
@@ -561,7 +615,7 @@ end
         ez_n = ez0 + dez
         unew[iEx(Eq)] = ex_n; unew[iEy(Eq)] = ey_n; unew[iEz(Eq)] = ez_n
 
-        om_b = 1.0 - beta_stage
+        om_b = o1 - beta_stage
         ex_bar = om_b * ex0 + beta_stage * ex_n
         ey_bar = om_b * ey0 + beta_stage * ey_n
         ez_bar = om_b * ez0 + beta_stage * ez_n
@@ -575,22 +629,20 @@ end
             unew[imx] = mx_n; unew[imy] = my_n; unew[imz] = mz_n
 
             if is_conserv
-                # Consistent electric work using stage-weighted M_bar · E_bar (exact energy
-                # conservation at β=0.5, and identical to FLX M_new · E_new at β=1.0)
                 mx_bar = om_b * mx0 + beta_stage * mx_n
                 my_bar = om_b * my0 + beta_stage * my_n
                 mz_bar = om_b * mz0 + beta_stage * mz_n
                 work = phys.q_over_m[f] * (mx_bar * ex_bar + my_bar * ey_bar + mz_bar * ez_bar)
                 e_new = e_expl[f] + dt * work
-                unew[ip] = phys.gamma_m1[f] * (e_new - 0.5 * (mx_n * mx_n + my_n * my_n + mz_n * mz_n) / unew[ir])
+                unew[ip] = phys.gamma_m1[f] * (e_new - half * (mx_n * mx_n + my_n * my_n + mz_n * mz_n) / unew[ir])
             end
         end
     end
 
     # 4. SSP-RK conservative convex combination if !add_old && i_stage > 1
     if !add_old && stage.i_stage > 1
-        c1 = rk_old_weight(stage)
-        c2 = 1.0 - c1
+        c1 = rk_old_weight(FT, stage)
+        c2 = o1 - c1
         if is_conserv
             @inbounds for f in 1:NF
                 ir = iFluidRho(Eq, f); imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f)
@@ -598,10 +650,10 @@ end
                 e0_f = _sixmom_energy(phys, u0, f)
                 e1_f = _sixmom_energy(phys, unew, f)
                 rho_c = c1 * u0[ir] + c2 * unew[ir]
-                if !(rho_c > 0.0)
+                if !(rho_c > z0)
                     is_bad = true
                     rho_c = rho_floor
-                elseif phys.rho_min >= 0.0 && rho_c < phys.rho_min
+                elseif phys.rho_min >= z0 && rho_c < phys.rho_min
                     rho_c = rho_floor
                 end
                 mx_c = c1 * u0[imx] + c2 * unew[imx]
@@ -611,7 +663,7 @@ end
                 unew[ir] = rho_c
                 unew[imx] = mx_c; unew[imy] = my_c; unew[imz] = mz_c
                 unew[ipp] = c1 * u0[ipp] + c2 * unew[ipp]
-                unew[ip] = phys.gamma_m1[f] * (e_c - 0.5 * (mx_c * mx_c + my_c * my_c + mz_c * mz_c) / rho_c)
+                unew[ip] = phys.gamma_m1[f] * (e_c - half * (mx_c * mx_c + my_c * my_c + mz_c * mz_c) / rho_c)
             end
             @inbounds for n in iBx(Eq):iHypE(Eq)
                 unew[n] = c1 * u0[n] + c2 * unew[n]
@@ -627,122 +679,122 @@ end
     @inbounds for f in 1:NF
         ip = iFluidP(Eq, f); ipp = iFluidPpar(Eq, f)
         p_n = unew[ip]
-        if !(p_n > 0.0)
+        if !(p_n > z0)
             is_bad = true
             p_n = p_floor
-        elseif phys.p_min >= 0.0 && p_n < phys.p_min
+        elseif phys.p_min >= z0 && p_n < phys.p_min
             p_n = p_floor
         end
         unew[ip] = p_n
 
         pp_n = unew[ipp]
-        if !(pp_n > 0.0) || pp_n > 3.0 * p_n
+        if !(pp_n > z0) || pp_n > three * p_n
             is_bad = true
         end
-        pp_lo = phys.p_min >= 0.0 ? p_floor : 1.0e-30
-        unew[ipp] = clamp(pp_n, pp_lo, 3.0 * p_n - 2.0 * pp_lo)
+        pp_lo = phys.p_min >= z0 ? p_floor : tiny
+        unew[ipp] = clamp(pp_n, pp_lo, three * p_n - two * pp_lo)
     end
     @inbounds for n in 1:NV
         isnan(unew[n]) && (is_bad = true)
     end
 
     # 6. GLM divergence-cleaning damping on final stage
-    if stage.i_stage == stage.n_stage && phys.hyp_decay > 0.0
+    if stage.i_stage == stage.n_stage && phys.hyp_decay > z0
         dec = exp(-dt * phys.c_light * phys.hyp_decay)
         unew[iHypB(Eq)] *= dec
         unew[iHypE(Eq)] *= dec
     end
 
-    return SVector{NV, Float64}(unew), is_bad
+    return SVector{NV, FT}(unew), is_bad
 end
 
 """
-    after_step_cell(phys::SixMomentPhysics{NF, NV}, u, dt) -> SVector{NV, Float64}
+    after_step_cell(phys::SixMomentPhysics{NF, NV}, u, dt) -> SVector{NV, FT}
 
 Post-step anisotropy realizability and kinetic instability relaxation (`fix_anisotropy`,
-matching C++ FLX `FiveMomentPhysics::after_step` / BATS-R-US `#ANISOTROPICPRESSURE`):
-enforces `Ppar <= 3p`, applies optional global relaxation `tau_global`, and bounds
-anisotropy against firehose, mirror, and ion-cyclotron instability thresholds using
-either constant `tau_instability` or growth-rate-based per-fluid gyrofrequency timescales.
+matching C++ FLX `FiveMomentPhysics::after_step` / BATS-R-US `#ANISOTROPICPRESSURE`).
 """
 @inline function after_step_cell(
-        phys::SixMomentPhysics{NF, NV}, u::SVector{NV, Float64}, dt::Float64,
-    )::SVector{NV, Float64} where {NF, NV}
+        phys::SixMomentPhysics{NF, NV, FT}, u::SVector{NV, FT}, dt::FT,
+    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
     Eq = SixMomentEq{NF}
-    dt > 0.0 || return u
-    out = MVector{NV, Float64}(u)
+    z0 = zero(FT)
+    dt > z0 || return u
+    half = FT(0.5)
+    three = FT(3)
+    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+    tiny_b = FT === Float64 ? 1.0e-8 : FT(1.0e-6)
+    out = MVector{NV, FT}(u)
     b2 = u[iBx(Eq)]^2 + u[iBy(Eq)]^2 + u[iBz(Eq)]^2
     b_abs = sqrt(b2)
-    p_floor = phys.p_min > 0.0 ? phys.p_min : 1.0e-30
+    p_floor = phys.p_min > z0 ? phys.p_min : tiny
 
     @inbounds for f in 1:NF
         ipp = iFluidPpar(Eq, f); ip = iFluidP(Eq, f)
         p = max(p_floor, out[ip])
-        ppar = clamp(out[ipp], p_floor, 3.0 * p - 2.0 * p_floor)
+        ppar = clamp(out[ipp], p_floor, three * p - FT(2) * p_floor)
         out[ipp] = ppar
 
         const_tau = phys.use_constant_tau[f]
         t_inst = phys.tau_instability[f]
         t_glob = phys.tau_global[f]
-        do_instab = !const_tau || t_inst >= 0.0
-        (do_instab || t_glob > 0.0) || continue
+        do_instab = !const_tau || t_inst >= z0
+        (do_instab || t_glob > z0) || continue
 
-        pperp = 0.5 * (3.0 * p - ppar)
-        inv_gyro = phys.mass_per_charge[f] / max(1.0e-8, b_abs)
+        pperp = half * (three * p - ppar)
+        inv_gyro = phys.mass_per_charge[f] / max(tiny_b, b_abs)
 
-        dp = 0.0
-        if t_glob > 0.0
+        dp = z0
+        if t_glob > z0
             dp = dt * (p - ppar) / (dt + t_glob)
         end
 
         if do_instab
             if ppar - pperp > b2
-                # Firehose instability: ppar - pperp > B^2
-                ppar_over = ppar - p - (2.0 / 3.0) * b2
+                ppar_over = ppar - p - FT(2 / 3) * b2
                 tau = if const_tau
                     t_inst
                 else
-                    deltapf = 1.5 * ppar_over
-                    2.0 * inv_gyro * sqrt(max(3.0 * ppar * (pperp - 0.25 * ppar), 1.0e-8)) / max(1.0e-30, deltapf)
+                    deltapf = FT(1.5) * ppar_over
+                    FT(2) * inv_gyro * sqrt(max(three * ppar * (pperp - FT(0.25) * ppar), tiny_b)) / max(tiny, deltapf)
                 end
                 dp = min(dp, -dt * ppar_over / (dt + tau))
             else
-                if pperp * pperp > ppar * pperp + 0.5 * b2 * ppar
-                    # Mirror instability: pperp^2 > ppar * pperp + 0.5 * B^2 * ppar
-                    ppar_over = (b2 + 6.0 * p - sqrt(b2 * b2 + 12.0 * b2 * p + 9.0 * p * p)) / 3.0 - ppar
+                if pperp * pperp > ppar * pperp + half * b2 * ppar
+                    ppar_over = (b2 + FT(6) * p - sqrt(b2 * b2 + FT(12) * b2 * p + FT(9) * p * p)) / three - ppar
                     tau = if const_tau
                         t_inst
                     else
-                        deltapm = pperp - ppar - 0.5 * b2 * ppar / max(1.0e-30, pperp)
-                        0.75 * inv_gyro * sqrt(2.5 * ppar / max(1.0e-30, deltapm))
+                        deltapm = pperp - ppar - half * b2 * ppar / max(tiny, pperp)
+                        FT(0.75) * inv_gyro * sqrt(FT(2.5) * ppar / max(tiny, deltapm))
                     end
                     dp = max(dp, dt * ppar_over / (dt + tau))
                 end
-                if pperp > ppar + 0.3 * sqrt(0.5 * b2 * ppar)
-                    # Ion-cyclotron instability: pperp > ppar + 0.3 * sqrt(0.5 * B^2 * ppar)
-                    r = sqrt(0.01 * b2 + 2.0 * p) - 0.1 * b_abs
-                    ppar_over = 0.5 * r * r - ppar
-                    tau = const_tau ? t_inst : (100.0 * inv_gyro)
+                if pperp > ppar + FT(0.3) * sqrt(half * b2 * ppar)
+                    r = sqrt(FT(0.01) * b2 + FT(2) * p) - FT(0.1) * b_abs
+                    ppar_over = half * r * r - ppar
+                    tau = const_tau ? t_inst : (FT(100) * inv_gyro)
                     dp = max(dp, dt * ppar_over / (dt + tau))
                 end
             end
         end
 
-        out[ipp] = clamp(ppar + dp, p_floor, 3.0 * p - 2.0 * p_floor)
+        out[ipp] = clamp(ppar + dp, p_floor, three * p - FT(2) * p_floor)
     end
-    return SVector{NV, Float64}(out)
+    return SVector{NV, FT}(out)
 end
 
 @inline function _cell_wave_rate(
-        phys::SixMomentPhysics{NF, NV}, uc::SVector{NV, Float64},
-        ::NTuple{3, Float64}, ::NTuple{3, Float64},
-        inv_dx::NTuple{3, Float64}, active::NTuple{3, Bool},
+        phys::SixMomentPhysics{NF, NV, FT}, uc::SVector{NV, FT},
+        ::NTuple{3, FT}, ::NTuple{3, FT},
+        inv_dx::NTuple{3, FT}, active::NTuple{3, Bool},
         ::Int, ::Int, ::Int,
-    )::Float64 where {NF, NV}
+    )::FT where {NF, NV, FT <: AbstractFloat}
     Eq = SixMomentEq{NF}
     w = cons_to_prim(phys, uc)
-    b0 = (0.0, 0.0, 0.0)
-    rate = 0.0
+    z0 = zero(FT)
+    b0 = (z0, z0, z0)
+    rate = z0
     @inbounds for d in 1:3
         active[d] || continue
         c_d = phys.c_light

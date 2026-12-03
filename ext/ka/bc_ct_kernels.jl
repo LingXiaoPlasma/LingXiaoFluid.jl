@@ -1,5 +1,7 @@
 # Outer boundary conditions, body boundary enforcement, and Constrained Transport (CT) GPU kernels
 
+@inline _physics_eq(::LF.AbstractPhysics{Eq}) where {Eq} = Eq
+
 @kernel function _outer_bc_dir_kernel!(
         mf_entries,
         @Const(max_fnz::Int),
@@ -7,17 +9,17 @@
         @Const(dhi_d::Int),
         @Const(bct_lo::LF.OuterBCType),
         @Const(bct_hi::LF.OuterBCType),
-        @Const(plo::NTuple{3, Float64}),
-        @Const(dx::NTuple{3, Float64}),
-        @Const(time::Float64),
-        @Const(fixed_u::SVector{NV, Float64}),
-        @Const(vary_fixed_u::SVector{NV, Float64}),
+        @Const(plo::NTuple{3, FT}),
+        @Const(dx::NTuple{3, FT}),
+        @Const(time::FT),
+        @Const(fixed_u::SVector{NV, FT}),
+        @Const(vary_fixed_u::SVector{NV, FT}),
         @Const(use_vary_fixed::Bool),
-        @Const(signs::SVector{NV, Float64}),
+        @Const(signs::SVector{NV, FT}),
         vary_fn,
         ::Val{Dir},
         ::Val{NV},
-    ) where {Dir, NV}
+    ) where {FT <: AbstractFloat, Dir, NV}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_fnz + 1
     tz = (zf - 1) % max_fnz + 1
@@ -99,13 +101,14 @@ function LF._gpu_apply_outer_bc!(
     is_per = grid.config.is_periodic
     (is_per[1] && is_per[2] && is_per[3]) && return nothing
 
-    Eq = typeof(phys).parameters[1]
+    Eq = _physics_eq(phys)
     NV = LF.nvar(Eq)
     dlo = grid.domain_lo[lev + 1]
     dhi = grid.domain_hi[lev + 1]
     plo = AMReX.prob_lo(grid, lev)
     dx = AMReX.cell_size(grid, lev)
-    fixed_u = SVector{NV, Float64}(LF._fixed_boundary_cons(phys))
+    phys_dev = LF._to_precision(_AMREX_FT, phys)
+    fixed_u_f64 = SVector{NV, Float64}(LF._fixed_boundary_cons(phys))
 
     # Pinned-host staging fallback ONLY for non-isbits user vary_fn closures (not SolarWindTable)
     if _has_host_vary_bc(grid, bc, vary_fn)
@@ -115,16 +118,16 @@ function LF._gpu_apply_outer_bc!(
         AMReX.each_fab(host_mf; tiling = false) do _, _, arr
             ax, ay, az = axes(arr, 1), axes(arr, 2), axes(arr, 3)
             if !is_per[1]
-                first(ax) < dlo[1] && LF._fill_face_bc!(arr, bc.xlo, Val(1), -1, dlo[1], first(ax):(dlo[1] - 1), ay, az, plo, dx, time, fixed_u, vary_fn, Eq, Val(NV))
-                last(ax) > dhi[1] && LF._fill_face_bc!(arr, bc.xhi, Val(1), +1, dhi[1], (dhi[1] + 1):last(ax), ay, az, plo, dx, time, fixed_u, vary_fn, Eq, Val(NV))
+                first(ax) < dlo[1] && LF._fill_face_bc!(arr, bc.xlo, Val(1), -1, dlo[1], first(ax):(dlo[1] - 1), ay, az, plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
+                last(ax) > dhi[1] && LF._fill_face_bc!(arr, bc.xhi, Val(1), +1, dhi[1], (dhi[1] + 1):last(ax), ay, az, plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
             end
             if !is_per[2] && !grid.is_fake_1d
-                first(ay) < dlo[2] && LF._fill_face_bc!(arr, bc.ylo, Val(2), -1, dlo[2], ax, first(ay):(dlo[2] - 1), az, plo, dx, time, fixed_u, vary_fn, Eq, Val(NV))
-                last(ay) > dhi[2] && LF._fill_face_bc!(arr, bc.yhi, Val(2), +1, dhi[2], ax, (dhi[2] + 1):last(ay), az, plo, dx, time, fixed_u, vary_fn, Eq, Val(NV))
+                first(ay) < dlo[2] && LF._fill_face_bc!(arr, bc.ylo, Val(2), -1, dlo[2], ax, first(ay):(dlo[2] - 1), az, plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
+                last(ay) > dhi[2] && LF._fill_face_bc!(arr, bc.yhi, Val(2), +1, dhi[2], ax, (dhi[2] + 1):last(ay), az, plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
             end
             if !is_per[3] && !grid.is_fake_2d
-                first(az) < dlo[3] && LF._fill_face_bc!(arr, bc.zlo, Val(3), -1, dlo[3], ax, ay, first(az):(dlo[3] - 1), plo, dx, time, fixed_u, vary_fn, Eq, Val(NV))
-                last(az) > dhi[3] && LF._fill_face_bc!(arr, bc.zhi, Val(3), +1, dhi[3], ax, ay, (dhi[3] + 1):last(az), plo, dx, time, fixed_u, vary_fn, Eq, Val(NV))
+                first(az) < dlo[3] && LF._fill_face_bc!(arr, bc.zlo, Val(3), -1, dlo[3], ax, ay, first(az):(dlo[3] - 1), plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
+                last(az) > dhi[3] && LF._fill_face_bc!(arr, bc.zhi, Val(3), +1, dhi[3], ax, ay, (dhi[3] + 1):last(az), plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
             end
         end
         AMReX.copy_mf_to_device!(mf, host_mf; nghost = Int32(grid.config.n_ghost))
@@ -137,8 +140,12 @@ function LF._gpu_apply_outer_bc!(
     fnx, fny, fnz = Int.(fdims)
     (fnx == 0 || fny == 0 || fnz == 0) && return nothing
 
+    plo_ft = _AMREX_FT.(plo)
+    dx_ft = _AMREX_FT.(dx)
+    time_ft = _AMREX_FT(time)
+    fixed_u = SVector{NV, _AMREX_FT}(LF._fixed_boundary_cons(phys_dev))
     use_vary_fixed = vary_fn isa LF.SolarWindTable
-    vary_fixed_u = use_vary_fixed ? SVector{NV, Float64}(vary_fn(0.0, 0.0, 0.0, time)) : fixed_u
+    vary_fixed_u = use_vary_fixed ? SVector{NV, _AMREX_FT}(vary_fn(0.0, 0.0, 0.0, time)) : fixed_u
     vary_dev = use_vary_fixed ? nothing : vary_fn
 
     backend = KA.get_backend(desc.entries)
@@ -146,25 +153,25 @@ function LF._gpu_apply_outer_bc!(
     wg = _choose_wg(fnx, fny, mzf; max_threads = 256)
 
     if !is_per[1] && !(bc.xlo == LF.BC_PERIODIC && bc.xhi == LF.BC_PERIODIC)
-        signs1 = SVector{NV, Float64}(ntuple(n -> LF._reflect_sign(Eq, 1, n), Val(NV)))
+        signs1 = SVector{NV, _AMREX_FT}(ntuple(n -> LF._reflect_sign(_AMREX_FT, Eq, 1, n), Val(NV)))
         _outer_bc_dir_kernel!(backend)(
-            desc.entries, fnz, dlo[1], dhi[1], bc.xlo, bc.xhi, plo, dx, time,
+            desc.entries, fnz, dlo[1], dhi[1], bc.xlo, bc.xhi, plo_ft, dx_ft, time_ft,
             fixed_u, vary_fixed_u, use_vary_fixed, signs1, vary_dev, Val(1), Val(NV);
             ndrange = (fnx, fny, mzf), workgroupsize = wg,
         )
     end
     if !is_per[2] && !grid.is_fake_1d && !(bc.ylo == LF.BC_PERIODIC && bc.yhi == LF.BC_PERIODIC)
-        signs2 = SVector{NV, Float64}(ntuple(n -> LF._reflect_sign(Eq, 2, n), Val(NV)))
+        signs2 = SVector{NV, _AMREX_FT}(ntuple(n -> LF._reflect_sign(_AMREX_FT, Eq, 2, n), Val(NV)))
         _outer_bc_dir_kernel!(backend)(
-            desc.entries, fnz, dlo[2], dhi[2], bc.ylo, bc.yhi, plo, dx, time,
+            desc.entries, fnz, dlo[2], dhi[2], bc.ylo, bc.yhi, plo_ft, dx_ft, time_ft,
             fixed_u, vary_fixed_u, use_vary_fixed, signs2, vary_dev, Val(2), Val(NV);
             ndrange = (fnx, fny, mzf), workgroupsize = wg,
         )
     end
     if !is_per[3] && !grid.is_fake_2d && !(bc.zlo == LF.BC_PERIODIC && bc.zhi == LF.BC_PERIODIC)
-        signs3 = SVector{NV, Float64}(ntuple(n -> LF._reflect_sign(Eq, 3, n), Val(NV)))
+        signs3 = SVector{NV, _AMREX_FT}(ntuple(n -> LF._reflect_sign(_AMREX_FT, Eq, 3, n), Val(NV)))
         _outer_bc_dir_kernel!(backend)(
-            desc.entries, fnz, dlo[3], dhi[3], bc.zlo, bc.zhi, plo, dx, time,
+            desc.entries, fnz, dlo[3], dhi[3], bc.zlo, bc.zhi, plo_ft, dx_ft, time_ft,
             fixed_u, vary_fixed_u, use_vary_fixed, signs3, vary_dev, Val(3), Val(NV);
             ndrange = (fnx, fny, mzf), workgroupsize = wg,
         )
@@ -176,9 +183,9 @@ end
         mf_entries,
         @Const(cs_entries),
         @Const(max_fnz::Int),
-        @Const(body_u::SVector{NV, Float64}),
+        @Const(body_u::SVector{NV, FT}),
         ::Val{NV},
-    ) where {NV}
+    ) where {FT <: AbstractFloat, NV}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_fnz + 1
     tz = (zf - 1) % max_fnz + 1
@@ -203,7 +210,7 @@ function LF._gpu_apply_body_bc!(
         mf::AMReX.JlMultiFab, grid::LF.FluidGrid, lev::Int, phys,
     )::Nothing
     grid.config.use_body || return nothing
-    Eq = typeof(phys).parameters[1]
+    Eq = _physics_eq(phys)
     NV = LF.nvar(Eq)
     desc, fdims = _get_desc_and_fabdims(mf)
     n_fabs = desc.n_fabs
@@ -211,7 +218,8 @@ function LF._gpu_apply_body_bc!(
     cs_desc = _get_desc(grid.cell_status[lev + 1])
     fnx, fny, fnz = Int.(fdims)
     (fnx == 0 || fny == 0 || fnz == 0) && return nothing
-    body_u = SVector{NV, Float64}(LF._body_cons_state(phys))
+    phys_dev = LF._to_precision(_AMREX_FT, phys)
+    body_u = SVector{NV, _AMREX_FT}(LF._body_cons_state(phys_dev))
     backend = KA.get_backend(desc.entries)
     mzf = fnz * n_fabs
     wg = _choose_wg(fnx, fny, mzf; max_threads = 256)
@@ -355,9 +363,11 @@ end
         @Const(mz_x::Int), @Const(mz_y::Int), @Const(mz_z::Int),
         @Const(ibx::Int), @Const(iby::Int), @Const(ibz::Int),
         @Const(ax1::Bool), @Const(ax2::Bool), @Const(ax3::Bool),
-        @Const(w_yz::Float64), @Const(w_xz::Float64), @Const(w_xy::Float64),
-    )
+        @Const(w_yz::FT), @Const(w_xz::FT), @Const(w_xy::FT),
+    ) where {FT <: AbstractFloat}
     tx, ty, zf = @index(Global, NTuple)
+    half = FT(0.5)
+    z0 = zero(FT)
 
     # Edge Ex
     fab_x = (zf - 1) ÷ mz_x + 1
@@ -370,8 +380,8 @@ end
             k = Int(ee.valid_lo[3]) + tz_x - 1
             fy_arr = @inbounds fy_entries[fab_x].arr
             fz_arr = @inbounds fz_entries[fab_x].arr
-            c2 = ax2 ? -0.5 * (@inbounds(fy_arr[i, j, k - 1, ibz]) + @inbounds(fy_arr[i, j, k, ibz])) : 0.0
-            c3 = ax3 ? 0.5 * (@inbounds(fz_arr[i, j - 1, k, iby]) + @inbounds(fz_arr[i, j, k, iby])) : 0.0
+            c2 = ax2 ? -half * (@inbounds(fy_arr[i, j, k - 1, ibz]) + @inbounds(fy_arr[i, j, k, ibz])) : z0
+            c3 = ax3 ? half * (@inbounds(fz_arr[i, j - 1, k, iby]) + @inbounds(fz_arr[i, j, k, iby])) : z0
             @inbounds ee.arr[i, j, k, 1] = w_yz * (c2 + c3)
         end
     end
@@ -387,8 +397,8 @@ end
             k = Int(ee.valid_lo[3]) + tz_y - 1
             fx_arr = @inbounds fx_entries[fab_y].arr
             fz_arr = @inbounds fz_entries[fab_y].arr
-            c1 = ax1 ? 0.5 * (@inbounds(fx_arr[i, j, k - 1, ibz]) + @inbounds(fx_arr[i, j, k, ibz])) : 0.0
-            c3 = ax3 ? -0.5 * (@inbounds(fz_arr[i - 1, j, k, ibx]) + @inbounds(fz_arr[i, j, k, ibx])) : 0.0
+            c1 = ax1 ? half * (@inbounds(fx_arr[i, j, k - 1, ibz]) + @inbounds(fx_arr[i, j, k, ibz])) : z0
+            c3 = ax3 ? -half * (@inbounds(fz_arr[i - 1, j, k, ibx]) + @inbounds(fz_arr[i, j, k, ibx])) : z0
             @inbounds ee.arr[i, j, k, 1] = w_xz * (c1 + c3)
         end
     end
@@ -404,8 +414,8 @@ end
             k = Int(ee.valid_lo[3]) + tz_z - 1
             fx_arr = @inbounds fx_entries[fab_z].arr
             fy_arr = @inbounds fy_entries[fab_z].arr
-            c1 = ax1 ? -0.5 * (@inbounds(fx_arr[i, j - 1, k, iby]) + @inbounds(fx_arr[i, j, k, iby])) : 0.0
-            c2 = ax2 ? 0.5 * (@inbounds(fy_arr[i - 1, j, k, ibx]) + @inbounds(fy_arr[i, j, k, ibx])) : 0.0
+            c1 = ax1 ? -half * (@inbounds(fx_arr[i, j - 1, k, iby]) + @inbounds(fx_arr[i, j, k, iby])) : z0
+            c2 = ax2 ? half * (@inbounds(fy_arr[i - 1, j, k, ibx]) + @inbounds(fy_arr[i, j, k, ibx])) : z0
             @inbounds ee.arr[i, j, k, 1] = w_xy * (c1 + c2)
         end
     end
@@ -427,9 +437,9 @@ function LF._gpu_compute_ct_edge_E_level!(solver::LF.FluidSolver{Eq}, lev::Int):
     (mx == 0 || my == 0 || mzf == 0) && return nothing
 
     ax1, ax2, ax3 = solver.grid.active_dirs
-    w_yz = (ax2 && ax3) ? 0.5 : 1.0
-    w_xz = (ax1 && ax3) ? 0.5 : 1.0
-    w_xy = (ax1 && ax2) ? 0.5 : 1.0
+    w_yz = (ax2 && ax3) ? _AMREX_FT(0.5) : one(_AMREX_FT)
+    w_xz = (ax1 && ax3) ? _AMREX_FT(0.5) : one(_AMREX_FT)
+    w_xy = (ax1 && ax2) ? _AMREX_FT(0.5) : one(_AMREX_FT)
     wg = _choose_wg(mx, my, mzf; max_threads = 256)
 
     _ct_edge_E_kernel!(cache.backend)(
@@ -448,10 +458,10 @@ end
         @Const(bx0_entries), @Const(by0_entries), @Const(bz0_entries),
         @Const(ex_entries), @Const(ey_entries), @Const(ez_entries),
         @Const(mz_x::Int), @Const(mz_y::Int), @Const(mz_z::Int),
-        @Const(ix::Float64), @Const(iy::Float64), @Const(iz::Float64),
-        @Const(dt_stage::Float64), @Const(add_old::Bool), @Const(blend::Bool),
-        @Const(c1::Float64), @Const(c2::Float64),
-    )
+        @Const(ix::FT), @Const(iy::FT), @Const(iz::FT),
+        @Const(dt_stage::FT), @Const(add_old::Bool), @Const(blend::Bool),
+        @Const(c1::FT), @Const(c2::FT),
+    ) where {FT <: AbstractFloat}
     tx, ty, zf = @index(Global, NTuple)
 
     fab_x = (zf - 1) ÷ mz_x + 1
@@ -536,21 +546,21 @@ function LF._gpu_update_ct_face_B_level!(
     mzf = max(mz_x, mz_y, mz_z) * n_fabs
     (mx == 0 || my == 0 || mzf == 0) && return nothing
 
-    dx = AMReX.cell_size(solver.grid, lev)
-    ix = solver.grid.active_dirs[1] ? (1.0 / dx[1]) : 0.0
-    iy = solver.grid.active_dirs[2] ? (1.0 / dx[2]) : 0.0
-    iz = solver.grid.active_dirs[3] ? (1.0 / dx[3]) : 0.0
+    dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
+    ix = solver.grid.active_dirs[1] ? (one(_AMREX_FT) / dx[1]) : zero(_AMREX_FT)
+    iy = solver.grid.active_dirs[2] ? (one(_AMREX_FT) / dx[2]) : zero(_AMREX_FT)
+    iz = solver.grid.active_dirs[3] ? (one(_AMREX_FT) / dx[3]) : zero(_AMREX_FT)
     add_old = LF.add_to_old_state(stage)
     blend = !add_old && stage.i_stage > 1
-    c1 = blend ? LF.rk_old_weight(stage) : 0.0
-    c2 = 1.0 - c1
+    c1 = blend ? LF.rk_old_weight(_AMREX_FT, stage) : zero(_AMREX_FT)
+    c2 = one(_AMREX_FT) - c1
     wg = _choose_wg(mx, my, mzf; max_threads = 256)
 
     _ct_update_face_B_kernel!(cache.backend)(
         bx_d.entries, by_d.entries, bz_d.entries,
         bx0_d.entries, by0_d.entries, bz0_d.entries,
         ex_d.entries, ey_d.entries, ez_d.entries,
-        mz_x, mz_y, mz_z, ix, iy, iz, dt_stage, add_old, blend, c1, c2;
+        mz_x, mz_y, mz_z, ix, iy, iz, _AMREX_FT(dt_stage), add_old, blend, c1, c2;
         ndrange = (mx, my, mzf), workgroupsize = wg,
     )
     return nothing
@@ -576,9 +586,10 @@ end
         bx_arr = @inbounds bx_entries[fab_idx].arr
         by_arr = @inbounds by_entries[fab_idx].arr
         bz_arr = @inbounds bz_entries[fab_idx].arr
-        @inbounds u_arr[i, j, k, ibx] = 0.5 * (bx_arr[i, j, k, 1] + bx_arr[i + 1, j, k, 1])
-        @inbounds u_arr[i, j, k, iby] = 0.5 * (by_arr[i, j, k, 1] + by_arr[i, j + 1, k, 1])
-        @inbounds u_arr[i, j, k, ibz] = 0.5 * (bz_arr[i, j, k, 1] + bz_arr[i, j, k + 1, 1])
+        half = _AMREX_FT(0.5)
+        @inbounds u_arr[i, j, k, ibx] = half * (bx_arr[i, j, k, 1] + bx_arr[i + 1, j, k, 1])
+        @inbounds u_arr[i, j, k, iby] = half * (by_arr[i, j, k, 1] + by_arr[i, j + 1, k, 1])
+        @inbounds u_arr[i, j, k, ibz] = half * (bz_arr[i, j, k, 1] + bz_arr[i, j, k + 1, 1])
     end
 end
 
@@ -607,8 +618,8 @@ end
         @Const(bx_entries), @Const(by_entries), @Const(bz_entries),
         @Const(max_nx::Int), @Const(max_ny::Int), @Const(max_nz::Int),
         @Const(n_tot::Int), @Const(stride::Int),
-        @Const(ix::Float64), @Const(iy::Float64), @Const(iz::Float64),
-    )
+        @Const(ix::FT), @Const(iy::FT), @Const(iz::FT),
+    ) where {FT <: AbstractFloat}
     lid = @index(Local, Linear)
     gid = @index(Group, Linear)
     smem = @localmem Float64 (256,)
@@ -625,10 +636,12 @@ end
             bx = bx_entries[fab_idx].arr
             by = by_entries[fab_idx].arr
             bz = bz_entries[fab_idx].arr
-            db = abs(
-                (bx[i + 1, j, k, 1] - bx[i, j, k, 1]) * ix +
-                    (by[i, j + 1, k, 1] - by[i, j, k, 1]) * iy +
-                    (bz[i, j, k + 1, 1] - bz[i, j, k, 1]) * iz
+            db = Float64(
+                abs(
+                    (bx[i + 1, j, k, 1] - bx[i, j, k, 1]) * ix +
+                        (by[i, j + 1, k, 1] - by[i, j, k, 1]) * iy +
+                        (bz[i, j, k + 1, 1] - bz[i, j, k, 1]) * iz
+                )
             )
             db > local_max && (local_max = db)
         end
@@ -662,10 +675,10 @@ function LF._gpu_compute_ct_divb(solver::LF.FluidSolver, lev::Int)::Float64
         mx, my, mz = Int.(u_desc.max_valid_dims)
         n_tot = mx * my * mz * n_fabs
         if n_tot > 0
-            dx = AMReX.cell_size(solver.grid, lev)
-            ix = solver.grid.active_dirs[1] ? (1.0 / dx[1]) : 0.0
-            iy = solver.grid.active_dirs[2] ? (1.0 / dx[2]) : 0.0
-            iz = solver.grid.active_dirs[3] ? (1.0 / dx[3]) : 0.0
+            dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
+            ix = solver.grid.active_dirs[1] ? (one(_AMREX_FT) / dx[1]) : zero(_AMREX_FT)
+            iy = solver.grid.active_dirs[2] ? (one(_AMREX_FT) / dx[2]) : zero(_AMREX_FT)
+            iz = solver.grid.active_dirs[3] ? (one(_AMREX_FT) / dx[3]) : zero(_AMREX_FT)
             ngroups = clamp(cld(n_tot, 256), 1, _RED_MAX_GROUPS)
             stride = ngroups * 256
             _ct_divb_pass1_kernel!(cache.backend)(

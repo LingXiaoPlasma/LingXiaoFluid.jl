@@ -64,7 +64,8 @@ function apply_outer_bc!(
     return nothing
 end
 
-@inline _fixed_boundary_cons(::ScalarPhysics) = SVector{1, Float64}(0.0)
+@inline _fixed_boundary_cons(::ScalarPhysics{T}) where {T <: AbstractFloat} =
+    SVector{1, T}(zero(T))
 @inline _fixed_boundary_cons(phys::MhdPhysics) = prim_to_cons_state(phys, phys.solar_wind)
 
 function _fill_face_bc!(
@@ -118,6 +119,9 @@ function _fill_face_bc!(
     end
     return nothing
 end
+
+@inline _reflect_sign(::Type{T}, ::Type{Eq}, dir::Int, n::Int) where {T <: AbstractFloat, Eq} =
+    T(_reflect_sign(Eq, dir, n))
 
 @inline _reflect_sign(::Type{ScalarEq}, ::Int, ::Int)::Float64 = 1.0
 

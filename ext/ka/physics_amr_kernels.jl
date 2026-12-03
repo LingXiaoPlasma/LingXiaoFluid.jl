@@ -5,15 +5,15 @@
         @Const(u_entries),
         @Const(b0_entries),
         @Const(max_nz::Int),
-        @Const(plo::NTuple{3, Float64}),
-        @Const(dx::NTuple{3, Float64}),
-        @Const(inv_dx::NTuple{3, Float64}),
+        @Const(plo::NTuple{3, FT}),
+        @Const(dx::NTuple{3, FT}),
+        @Const(inv_dx::NTuple{3, FT}),
         @Const(active::NTuple{3, Bool}),
-        phys::LF.MhdPhysics{Eq, NV, UseB0, BF, RM},
+        phys::LF.MhdPhysics{Eq, NV, UseB0, BF, RM, FT},
         @Const(add_hall::Bool),
         @Const(add_resist::Bool),
         ::Val{Dir},
-    ) where {Eq, NV, UseB0, BF, RM, Dir}
+    ) where {FT <: AbstractFloat, Eq, NV, UseB0, BF, RM, Dir}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -41,52 +41,56 @@
         di2 = Dir == 2 ? 1 : 0
         di3 = Dir == 3 ? 1 : 0
 
-        ix_n = ax1 ? (Dir == 1 ? inv_dx[1] : 0.25 * inv_dx[1]) : 0.0
-        iy_n = ax2 ? (Dir == 2 ? inv_dx[2] : 0.25 * inv_dx[2]) : 0.0
-        iz_n = ax3 ? (Dir == 3 ? inv_dx[3] : 0.25 * inv_dx[3]) : 0.0
-        pi_inv_dx_d = π * inv_dx[Dir]
+        z0 = zero(FT)
+        half = FT(0.5)
+        qtr = FT(0.25)
+        tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+        ix_n = ax1 ? (Dir == 1 ? inv_dx[1] : qtr * inv_dx[1]) : z0
+        iy_n = ax2 ? (Dir == 2 ? inv_dx[2] : qtr * inv_dx[2]) : z0
+        iz_n = ax3 ? (Dir == 3 ? inv_dx[3] : qtr * inv_dx[3]) : z0
+        pi_inv_dx_d = FT(pi) * inv_dx[Dir]
         mc_lim = LF.McLimiter()
-        mc_beta = 1.5
+        mc_beta = FT(1.5)
 
         iL = i - di1; jL = j - di2; kL = k - di3
-        rho_f = max(1.0e-30, 0.5 * (@inbounds(u_arr[iL, jL, kL, irho]) + @inbounds(u_arr[i, j, k, irho])))
-        p_f = max(1.0e-30, 0.5 * (@inbounds(u_arr[iL, jL, kL, ip]) + @inbounds(u_arr[i, j, k, ip])))
+        rho_f = max(tiny, half * (@inbounds(u_arr[iL, jL, kL, irho]) + @inbounds(u_arr[i, j, k, irho])))
+        p_f = max(tiny, half * (@inbounds(u_arr[iL, jL, kL, ip]) + @inbounds(u_arr[i, j, k, ip])))
         b1xL = @inbounds u_arr[iL, jL, kL, ibx]; b1xR = @inbounds u_arr[i, j, k, ibx]
         b1yL = @inbounds u_arr[iL, jL, kL, iby]; b1yR = @inbounds u_arr[i, j, k, iby]
         b1zL = @inbounds u_arr[iL, jL, kL, ibz]; b1zR = @inbounds u_arr[i, j, k, ibz]
-        b1x = 0.5 * (b1xL + b1xR)
-        b1y = 0.5 * (b1yL + b1yR)
-        b1z = 0.5 * (b1zL + b1zR)
+        b1x = half * (b1xL + b1xR)
+        b1y = half * (b1yL + b1yR)
+        b1z = half * (b1zL + b1zR)
 
         if Dir == 1
-            dBz_dy = ax2 ? ((@inbounds(u_arr[i - 1, j + 1, k, ibz]) - @inbounds(u_arr[i - 1, j - 1, k, ibz])) + (@inbounds(u_arr[i, j + 1, k, ibz]) - @inbounds(u_arr[i, j - 1, k, ibz]))) * iy_n : 0.0
-            dBy_dz = ax3 ? ((@inbounds(u_arr[i - 1, j, k + 1, iby]) - @inbounds(u_arr[i - 1, j, k - 1, iby])) + (@inbounds(u_arr[i, j, k + 1, iby]) - @inbounds(u_arr[i, j, k - 1, iby]))) * iz_n : 0.0
-            dBx_dz = ax3 ? ((@inbounds(u_arr[i - 1, j, k + 1, ibx]) - @inbounds(u_arr[i - 1, j, k - 1, ibx])) + (@inbounds(u_arr[i, j, k + 1, ibx]) - @inbounds(u_arr[i, j, k - 1, ibx]))) * iz_n : 0.0
-            dBz_dx = ax1 ? (b1zR - b1zL) * ix_n : 0.0
-            dBy_dx = ax1 ? (b1yR - b1yL) * ix_n : 0.0
-            dBx_dy = ax2 ? ((@inbounds(u_arr[i - 1, j + 1, k, ibx]) - @inbounds(u_arr[i - 1, j - 1, k, ibx])) + (@inbounds(u_arr[i, j + 1, k, ibx]) - @inbounds(u_arr[i, j - 1, k, ibx]))) * iy_n : 0.0
+            dBz_dy = ax2 ? ((@inbounds(u_arr[i - 1, j + 1, k, ibz]) - @inbounds(u_arr[i - 1, j - 1, k, ibz])) + (@inbounds(u_arr[i, j + 1, k, ibz]) - @inbounds(u_arr[i, j - 1, k, ibz]))) * iy_n : z0
+            dBy_dz = ax3 ? ((@inbounds(u_arr[i - 1, j, k + 1, iby]) - @inbounds(u_arr[i - 1, j, k - 1, iby])) + (@inbounds(u_arr[i, j, k + 1, iby]) - @inbounds(u_arr[i, j, k - 1, iby]))) * iz_n : z0
+            dBx_dz = ax3 ? ((@inbounds(u_arr[i - 1, j, k + 1, ibx]) - @inbounds(u_arr[i - 1, j, k - 1, ibx])) + (@inbounds(u_arr[i, j, k + 1, ibx]) - @inbounds(u_arr[i, j, k - 1, ibx]))) * iz_n : z0
+            dBz_dx = ax1 ? (b1zR - b1zL) * ix_n : z0
+            dBy_dx = ax1 ? (b1yR - b1yL) * ix_n : z0
+            dBx_dy = ax2 ? ((@inbounds(u_arr[i - 1, j + 1, k, ibx]) - @inbounds(u_arr[i - 1, j - 1, k, ibx])) + (@inbounds(u_arr[i, j + 1, k, ibx]) - @inbounds(u_arr[i, j - 1, k, ibx]))) * iy_n : z0
         elseif Dir == 2
-            dBz_dy = ax2 ? (b1zR - b1zL) * iy_n : 0.0
-            dBy_dz = ax3 ? ((@inbounds(u_arr[i, j - 1, k + 1, iby]) - @inbounds(u_arr[i, j - 1, k - 1, iby])) + (@inbounds(u_arr[i, j, k + 1, iby]) - @inbounds(u_arr[i, j, k - 1, iby]))) * iz_n : 0.0
-            dBx_dz = ax3 ? ((@inbounds(u_arr[i, j - 1, k + 1, ibx]) - @inbounds(u_arr[i, j - 1, k - 1, ibx])) + (@inbounds(u_arr[i, j, k + 1, ibx]) - @inbounds(u_arr[i, j, k - 1, ibx]))) * iz_n : 0.0
-            dBz_dx = ax1 ? ((@inbounds(u_arr[i + 1, j - 1, k, ibz]) - @inbounds(u_arr[i - 1, j - 1, k, ibz])) + (@inbounds(u_arr[i + 1, j, k, ibz]) - @inbounds(u_arr[i - 1, j, k, ibz]))) * ix_n : 0.0
-            dBy_dx = ax1 ? ((@inbounds(u_arr[i + 1, j - 1, k, iby]) - @inbounds(u_arr[i - 1, j - 1, k, iby])) + (@inbounds(u_arr[i + 1, j, k, iby]) - @inbounds(u_arr[i - 1, j, k, iby]))) * ix_n : 0.0
-            dBx_dy = ax2 ? (b1xR - b1xL) * iy_n : 0.0
+            dBz_dy = ax2 ? (b1zR - b1zL) * iy_n : z0
+            dBy_dz = ax3 ? ((@inbounds(u_arr[i, j - 1, k + 1, iby]) - @inbounds(u_arr[i, j - 1, k - 1, iby])) + (@inbounds(u_arr[i, j, k + 1, iby]) - @inbounds(u_arr[i, j, k - 1, iby]))) * iz_n : z0
+            dBx_dz = ax3 ? ((@inbounds(u_arr[i, j - 1, k + 1, ibx]) - @inbounds(u_arr[i, j - 1, k - 1, ibx])) + (@inbounds(u_arr[i, j, k + 1, ibx]) - @inbounds(u_arr[i, j, k - 1, ibx]))) * iz_n : z0
+            dBz_dx = ax1 ? ((@inbounds(u_arr[i + 1, j - 1, k, ibz]) - @inbounds(u_arr[i - 1, j - 1, k, ibz])) + (@inbounds(u_arr[i + 1, j, k, ibz]) - @inbounds(u_arr[i - 1, j, k, ibz]))) * ix_n : z0
+            dBy_dx = ax1 ? ((@inbounds(u_arr[i + 1, j - 1, k, iby]) - @inbounds(u_arr[i - 1, j - 1, k, iby])) + (@inbounds(u_arr[i + 1, j, k, iby]) - @inbounds(u_arr[i - 1, j, k, iby]))) * ix_n : z0
+            dBx_dy = ax2 ? (b1xR - b1xL) * iy_n : z0
         else
-            dBz_dy = ax2 ? ((@inbounds(u_arr[i, j + 1, k - 1, ibz]) - @inbounds(u_arr[i, j - 1, k - 1, ibz])) + (@inbounds(u_arr[i, j + 1, k, ibz]) - @inbounds(u_arr[i, j - 1, k, ibz]))) * iy_n : 0.0
-            dBy_dz = ax3 ? (b1yR - b1yL) * iz_n : 0.0
-            dBx_dz = ax3 ? (b1xR - b1xL) * iz_n : 0.0
-            dBz_dx = ax1 ? ((@inbounds(u_arr[i + 1, j, k - 1, ibz]) - @inbounds(u_arr[i - 1, j, k - 1, ibz])) + (@inbounds(u_arr[i + 1, j, k, ibz]) - @inbounds(u_arr[i - 1, j, k, ibz]))) * ix_n : 0.0
-            dBy_dx = ax1 ? ((@inbounds(u_arr[i + 1, j, k - 1, iby]) - @inbounds(u_arr[i - 1, j, k - 1, iby])) + (@inbounds(u_arr[i + 1, j, k, iby]) - @inbounds(u_arr[i - 1, j, k, iby]))) * ix_n : 0.0
-            dBx_dy = ax2 ? ((@inbounds(u_arr[i, j + 1, k - 1, ibx]) - @inbounds(u_arr[i, j - 1, k - 1, ibx])) + (@inbounds(u_arr[i, j + 1, k, ibx]) - @inbounds(u_arr[i, j - 1, k, ibx]))) * iy_n : 0.0
+            dBz_dy = ax2 ? ((@inbounds(u_arr[i, j + 1, k - 1, ibz]) - @inbounds(u_arr[i, j - 1, k - 1, ibz])) + (@inbounds(u_arr[i, j + 1, k, ibz]) - @inbounds(u_arr[i, j - 1, k, ibz]))) * iy_n : z0
+            dBy_dz = ax3 ? (b1yR - b1yL) * iz_n : z0
+            dBx_dz = ax3 ? (b1xR - b1xL) * iz_n : z0
+            dBz_dx = ax1 ? ((@inbounds(u_arr[i + 1, j, k - 1, ibz]) - @inbounds(u_arr[i - 1, j, k - 1, ibz])) + (@inbounds(u_arr[i + 1, j, k, ibz]) - @inbounds(u_arr[i - 1, j, k, ibz]))) * ix_n : z0
+            dBy_dx = ax1 ? ((@inbounds(u_arr[i + 1, j, k - 1, iby]) - @inbounds(u_arr[i - 1, j, k - 1, iby])) + (@inbounds(u_arr[i + 1, j, k, iby]) - @inbounds(u_arr[i - 1, j, k, iby]))) * ix_n : z0
+            dBx_dy = ax2 ? ((@inbounds(u_arr[i, j + 1, k - 1, ibx]) - @inbounds(u_arr[i, j - 1, k - 1, ibx])) + (@inbounds(u_arr[i, j + 1, k, ibx]) - @inbounds(u_arr[i, j - 1, k, ibx]))) * iy_n : z0
         end
 
         jx = dBz_dy - dBy_dz
         jy = dBx_dz - dBz_dx
         jz = dBy_dx - dBx_dy
 
-        Ex = 0.0; Ey = 0.0; Ez = 0.0
-        cw = 0.0
+        Ex = z0; Ey = z0; Ez = z0
+        cw = z0
         if add_hall
             b0 = if b0_entries !== nothing
                 b0_arr = @inbounds b0_entries[fab_idx].arr
@@ -95,7 +99,7 @@
                 xyz = LF._face_center_coords(plo, dx, i, j, k, Dir)
                 LF.eval_b0(phys, xyz[1], xyz[2], xyz[3])
             else
-                (0.0, 0.0, 0.0)
+                (z0, z0, z0)
             end
             fbx = b1x + b0[1]
             fby = b1y + b0[2]
@@ -116,26 +120,26 @@
             Ez += eta_f * jz
         end
 
-        dfbx = 0.0; dfby = 0.0; dfbz = 0.0
+        dfbx = z0; dfby = z0; dfbz = z0
         if Dir == 1
-            by_wL, by_wR = cw > 0.0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i - 2, j, k, iby]), b1yL, b1yR, @inbounds(u_arr[i + 1, j, k, iby]), mc_beta) : (0.0, 0.0)
-            bz_wL, bz_wR = cw > 0.0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i - 2, j, k, ibz]), b1zL, b1zR, @inbounds(u_arr[i + 1, j, k, ibz]), mc_beta) : (0.0, 0.0)
-            dfby = -Ez - 0.5 * cw * (by_wR - by_wL)
-            dfbz = Ey - 0.5 * cw * (bz_wR - bz_wL)
+            by_wL, by_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i - 2, j, k, iby]), b1yL, b1yR, @inbounds(u_arr[i + 1, j, k, iby]), mc_beta) : (z0, z0)
+            bz_wL, bz_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i - 2, j, k, ibz]), b1zL, b1zR, @inbounds(u_arr[i + 1, j, k, ibz]), mc_beta) : (z0, z0)
+            dfby = -Ez - half * cw * (by_wR - by_wL)
+            dfbz = Ey - half * cw * (bz_wR - bz_wL)
             @inbounds f_arr[i, j, k, iby] += dfby
             @inbounds f_arr[i, j, k, ibz] += dfbz
         elseif Dir == 2
-            bx_wL, bx_wR = cw > 0.0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j - 2, k, ibx]), b1xL, b1xR, @inbounds(u_arr[i, j + 1, k, ibx]), mc_beta) : (0.0, 0.0)
-            bz_wL, bz_wR = cw > 0.0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j - 2, k, ibz]), b1zL, b1zR, @inbounds(u_arr[i, j + 1, k, ibz]), mc_beta) : (0.0, 0.0)
-            dfbx = Ez - 0.5 * cw * (bx_wR - bx_wL)
-            dfbz = -Ex - 0.5 * cw * (bz_wR - bz_wL)
+            bx_wL, bx_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j - 2, k, ibx]), b1xL, b1xR, @inbounds(u_arr[i, j + 1, k, ibx]), mc_beta) : (z0, z0)
+            bz_wL, bz_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j - 2, k, ibz]), b1zL, b1zR, @inbounds(u_arr[i, j + 1, k, ibz]), mc_beta) : (z0, z0)
+            dfbx = Ez - half * cw * (bx_wR - bx_wL)
+            dfbz = -Ex - half * cw * (bz_wR - bz_wL)
             @inbounds f_arr[i, j, k, ibx] += dfbx
             @inbounds f_arr[i, j, k, ibz] += dfbz
         else
-            bx_wL, bx_wR = cw > 0.0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j, k - 2, ibx]), b1xL, b1xR, @inbounds(u_arr[i, j, k + 1, ibx]), mc_beta) : (0.0, 0.0)
-            by_wL, by_wR = cw > 0.0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j, k - 2, iby]), b1yL, b1yR, @inbounds(u_arr[i, j, k + 1, iby]), mc_beta) : (0.0, 0.0)
-            dfbx = -Ey - 0.5 * cw * (bx_wR - bx_wL)
-            dfby = Ex - 0.5 * cw * (by_wR - by_wL)
+            bx_wL, bx_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j, k - 2, ibx]), b1xL, b1xR, @inbounds(u_arr[i, j, k + 1, ibx]), mc_beta) : (z0, z0)
+            by_wL, by_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j, k - 2, iby]), b1yL, b1yR, @inbounds(u_arr[i, j, k + 1, iby]), mc_beta) : (z0, z0)
+            dfbx = -Ey - half * cw * (bx_wR - bx_wL)
+            dfby = Ex - half * cw * (by_wR - by_wL)
             @inbounds f_arr[i, j, k, ibx] += dfbx
             @inbounds f_arr[i, j, k, iby] += dfby
         end
@@ -143,7 +147,7 @@
         if is_conserv
             @inbounds f_arr[i, j, k, ien] += dfbx * b1x + dfby * b1y + dfbz * b1z
         end
-        if cw > 0.0 && cw > @inbounds f_arr[i, j, k, icm]
+        if cw > z0 && cw > @inbounds f_arr[i, j, k, icm]
             @inbounds f_arr[i, j, k, icm] = cw
         end
     end
@@ -177,19 +181,18 @@ function LF._gpu_add_hall_resistive_fluxes_level!(solver::LF.FluidSolver, lev::I
 
     u_desc = cache.u_new[l]
     flx_descs = cache.fluxes[l]
-    plo = AMReX.prob_lo(solver.grid, lev)
-    dx = AMReX.cell_size(solver.grid, lev)
-    inv_dx = AMReX.inv_cell_size(solver.grid, lev)
+    plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
+    dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
+    inv_dx = _AMREX_FT.(AMReX.inv_cell_size(solver.grid, lev))
     active = solver.grid.active_dirs
     tab_b0 = _needs_tabulated_b0(phys)
-    phys_dev = tab_b0 ? _with_b0_field(phys, nothing) : phys
 
     for (d, vdir) in ((1, Val(1)), (2, Val(2)), (3, Val(3)))
         active[d] || continue
         b0_entries = tab_b0 ? cache.b0_face_descs[l][d].entries : nothing
         _launch_hall_dir!(
             cache.backend, flx_descs[d], u_desc, b0_entries,
-            plo, dx, inv_dx, active, phys_dev, add_hall, add_resist, vdir,
+            plo, dx, inv_dx, active, cache.phys_dev, add_hall, add_resist, vdir,
         )
     end
     return nothing
@@ -198,16 +201,16 @@ end
 @kernel function _correct_electron_fluid_kernel!(
         u_entries,
         @Const(max_nz::Int),
-        @Const(inv_dx::NTuple{3, Float64}),
+        @Const(inv_dx::NTuple{3, FT}),
         @Const(active::NTuple{3, Bool}),
-        @Const(q_over_m::NTuple{NF, Float64}),
-        @Const(rho_floor::Float64),
-        @Const(qm_e::Float64),
+        @Const(q_over_m::NTuple{NF, FT}),
+        @Const(rho_floor::FT),
+        @Const(qm_e::FT),
         @Const(correct_efield::Bool),
         @Const(electron_fluid::Int),
         ::Val{Eq},
         ::Val{NF},
-    ) where {Eq, NF}
+    ) where {FT <: AbstractFloat, Eq, NF}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -219,19 +222,22 @@ end
         k = Int(ue.valid_lo[3]) + tz - 1
 
         arr = ue.arr
-        dBz_dy = active[2] ? 0.5 * (@inbounds(arr[i, j + 1, k, LF.iBz(Eq)]) - @inbounds(arr[i, j - 1, k, LF.iBz(Eq)])) * inv_dx[2] : 0.0
-        dBy_dz = active[3] ? 0.5 * (@inbounds(arr[i, j, k + 1, LF.iBy(Eq)]) - @inbounds(arr[i, j, k - 1, LF.iBy(Eq)])) * inv_dx[3] : 0.0
-        dBx_dz = active[3] ? 0.5 * (@inbounds(arr[i, j, k + 1, LF.iBx(Eq)]) - @inbounds(arr[i, j, k - 1, LF.iBx(Eq)])) * inv_dx[3] : 0.0
-        dBz_dx = active[1] ? 0.5 * (@inbounds(arr[i + 1, j, k, LF.iBz(Eq)]) - @inbounds(arr[i - 1, j, k, LF.iBz(Eq)])) * inv_dx[1] : 0.0
-        dBy_dx = active[1] ? 0.5 * (@inbounds(arr[i + 1, j, k, LF.iBy(Eq)]) - @inbounds(arr[i - 1, j, k, LF.iBy(Eq)])) * inv_dx[1] : 0.0
-        dBx_dy = active[2] ? 0.5 * (@inbounds(arr[i, j + 1, k, LF.iBx(Eq)]) - @inbounds(arr[i, j - 1, k, LF.iBx(Eq)])) * inv_dx[2] : 0.0
+        half = FT(0.5)
+        z0 = zero(FT)
+        tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+        dBz_dy = active[2] ? half * (@inbounds(arr[i, j + 1, k, LF.iBz(Eq)]) - @inbounds(arr[i, j - 1, k, LF.iBz(Eq)])) * inv_dx[2] : z0
+        dBy_dz = active[3] ? half * (@inbounds(arr[i, j, k + 1, LF.iBy(Eq)]) - @inbounds(arr[i, j, k - 1, LF.iBy(Eq)])) * inv_dx[3] : z0
+        dBx_dz = active[3] ? half * (@inbounds(arr[i, j, k + 1, LF.iBx(Eq)]) - @inbounds(arr[i, j, k - 1, LF.iBx(Eq)])) * inv_dx[3] : z0
+        dBz_dx = active[1] ? half * (@inbounds(arr[i + 1, j, k, LF.iBz(Eq)]) - @inbounds(arr[i - 1, j, k, LF.iBz(Eq)])) * inv_dx[1] : z0
+        dBy_dx = active[1] ? half * (@inbounds(arr[i + 1, j, k, LF.iBy(Eq)]) - @inbounds(arr[i - 1, j, k, LF.iBy(Eq)])) * inv_dx[1] : z0
+        dBx_dy = active[2] ? half * (@inbounds(arr[i, j + 1, k, LF.iBx(Eq)]) - @inbounds(arr[i, j - 1, k, LF.iBx(Eq)])) * inv_dx[2] : z0
 
         jx = dBz_dy - dBy_dz
         jy = dBx_dz - dBz_dx
         jz = dBy_dx - dBx_dy
 
-        rho_q_ion = 0.0
-        j_ion_x = 0.0; j_ion_y = 0.0; j_ion_z = 0.0
+        rho_q_ion = z0
+        j_ion_x = z0; j_ion_y = z0; j_ion_z = z0
         @inbounds for f in 1:NF
             f == electron_fluid && continue
             qm_f = q_over_m[f]
@@ -240,7 +246,7 @@ end
             j_ion_y += qm_f * arr[i, j, k, LF.iFluidMy(Eq, f)]
             j_ion_z += qm_f * arr[i, j, k, LF.iFluidMz(Eq, f)]
         end
-        inv_rq = 1.0 / max(1.0e-30, rho_q_ion)
+        inv_rq = one(FT) / max(tiny, rho_q_ion)
         ue_x = (j_ion_x - jx) * inv_rq
         ue_y = (j_ion_y - jy) * inv_rq
         ue_z = (j_ion_z - jz) * inv_rq
@@ -269,12 +275,12 @@ function LF._gpu_correct_electron_fluid!(
     cache = _get_gpu_cache(solver)
     nf = LF.nfluid(Eq)
     phys = solver.phys
-    qm_e = phys.q_over_m[electron_fluid]
-    q_over_m = NTuple{nf, Float64}(ntuple(f -> Float64(phys.q_over_m[f]), Val(nf)))
-    rho_floor = phys.rho_min > 0.0 ? phys.rho_min : 1.0e-30
+    qm_e = _AMREX_FT(phys.q_over_m[electron_fluid])
+    q_over_m = NTuple{nf, _AMREX_FT}(ntuple(f -> _AMREX_FT(phys.q_over_m[f]), Val(nf)))
+    rho_floor = _AMREX_FT(phys.rho_min > 0.0 ? phys.rho_min : (_AMREX_FT === Float64 ? 1.0e-30 : 1.0e-20))
     active = solver.grid.active_dirs
     for lev in 0:(LF.n_levels(solver.grid) - 1)
-        inv_dx = AMReX.inv_cell_size(solver.grid, lev)
+        inv_dx = _AMREX_FT.(AMReX.inv_cell_size(solver.grid, lev))
         u_desc = cache.u_new[lev + 1]
         n_fabs = u_desc.n_fabs
         n_fabs == 0 && continue
@@ -297,10 +303,10 @@ end
 
 @kernel function _reflux_pack_mhd_kernel!(
         c_entries, @Const(u_entries), @Const(b0_entries),
-        @Const(max_nz::Int), @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
+        @Const(max_nz::Int), @Const(plo::NTuple{3, FT}), @Const(dx::NTuple{3, FT}),
         phys, @Const(use_boris::Bool), @Const(use_b0_flag::Bool),
         ::Val{Eq}, ::Val{NV},
-    ) where {Eq, NV}
+    ) where {FT <: AbstractFloat, Eq, NV}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -316,7 +322,10 @@ end
         @inbounds for n in 1:NV
             c_arr[i, j, k, n] = u_arr[i, j, k, n]
         end
-        rho = max(1.0e-30, @inbounds u_arr[i, j, k, LF.iRho(Eq)])
+        z0 = zero(FT)
+        half = FT(0.5)
+        tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+        rho = max(tiny, @inbounds u_arr[i, j, k, LF.iRho(Eq)])
         mx = @inbounds u_arr[i, j, k, LF.iRhoUx(Eq)]
         my = @inbounds u_arr[i, j, k, LF.iRhoUy(Eq)]
         mz = @inbounds u_arr[i, j, k, LF.iRhoUz(Eq)]
@@ -324,8 +333,8 @@ end
         by = @inbounds u_arr[i, j, k, LF.iBy(Eq)]
         bz = @inbounds u_arr[i, j, k, LF.iBz(Eq)]
         e = phys.inv_gamma_m1 * @inbounds(u_arr[i, j, k, LF.iP(Eq)]) +
-            0.5 * (mx * mx + my * my + mz * mz) / rho +
-            0.5 * (bx * bx + by * by + bz * bz)
+            half * (mx * mx + my * my + mz * mz) / rho +
+            half * (bx * bx + by * by + bz * bz)
         if LF.use_pe(Eq) && phys.use_electron_energy
             e += phys.inv_gamma_e_m1 * @inbounds(u_arr[i, j, k, LF.iPe(Eq)])
         end
@@ -337,10 +346,10 @@ end
             elseif use_b0_flag
                 LF.eval_b0(phys, LF.cell_center(plo, dx, i, j, k)...)
             else
-                (0.0, 0.0, 0.0)
+                (z0, z0, z0)
             end
             fbx = bx + b0[1]; fby = by + b0[2]; fbz = bz + b0[3]
-            g2 = 1.0 + ((fbx * fbx + fby * fby + fbz * fbz) / rho) * phys.inv_clight2
+            g2 = one(FT) + ((fbx * fbx + fby * fby + fbz * fbz) / rho) * phys.inv_clight2
             @inbounds c_arr[i, j, k, LF.iRhoUx(Eq)] = mx * g2
             @inbounds c_arr[i, j, k, LF.iRhoUy(Eq)] = my * g2
             @inbounds c_arr[i, j, k, LF.iRhoUz(Eq)] = mz * g2
@@ -350,10 +359,10 @@ end
 
 @kernel function _reflux_unpack_mhd_kernel!(
         u_entries, @Const(c_entries), @Const(b0_entries),
-        @Const(max_nz::Int), @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
+        @Const(max_nz::Int), @Const(plo::NTuple{3, FT}), @Const(dx::NTuple{3, FT}),
         phys, @Const(use_boris::Bool), @Const(use_b0_flag::Bool),
         ::Val{Eq}, ::Val{NV},
-    ) where {Eq, NV}
+    ) where {FT <: AbstractFloat, Eq, NV}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -371,7 +380,10 @@ end
             n == ip && continue
             u_arr[i, j, k, n] = c_arr[i, j, k, n]
         end
-        rho = max(1.0e-30, @inbounds c_arr[i, j, k, LF.iRho(Eq)])
+        z0 = zero(FT)
+        half = FT(0.5)
+        tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+        rho = max(tiny, @inbounds c_arr[i, j, k, LF.iRho(Eq)])
         bx = @inbounds c_arr[i, j, k, LF.iBx(Eq)]
         by = @inbounds c_arr[i, j, k, LF.iBy(Eq)]
         bz = @inbounds c_arr[i, j, k, LF.iBz(Eq)]
@@ -385,10 +397,10 @@ end
             elseif use_b0_flag
                 LF.eval_b0(phys, LF.cell_center(plo, dx, i, j, k)...)
             else
-                (0.0, 0.0, 0.0)
+                (z0, z0, z0)
             end
             fbx = bx + b0[1]; fby = by + b0[2]; fbz = bz + b0[3]
-            inv_g2 = 1.0 / (1.0 + ((fbx * fbx + fby * fby + fbz * fbz) / rho) * phys.inv_clight2)
+            inv_g2 = one(FT) / (one(FT) + ((fbx * fbx + fby * fby + fbz * fbz) / rho) * phys.inv_clight2)
             mx *= inv_g2; my *= inv_g2; mz *= inv_g2
             @inbounds u_arr[i, j, k, LF.iRhoUx(Eq)] = mx
             @inbounds u_arr[i, j, k, LF.iRhoUy(Eq)] = my
@@ -398,13 +410,13 @@ end
             @inbounds u_arr[i, j, k, ip] = c_arr[i, j, k, ip]
         else
             e_int = @inbounds(c_arr[i, j, k, LF.iEnergy(Eq)]) -
-                0.5 * (mx * mx + my * my + mz * mz) / rho -
-                0.5 * (bx * bx + by * by + bz * bz)
+                half * (mx * mx + my * my + mz * mz) / rho -
+                half * (bx * bx + by * by + bz * bz)
             if LF.use_pe(Eq) && phys.use_electron_energy
                 e_int -= phys.inv_gamma_e_m1 * @inbounds(c_arr[i, j, k, LF.iPe(Eq)])
             end
             p_new = phys.gamma_m1 * e_int
-            if phys.p_min >= 0.0
+            if phys.p_min >= z0
                 p_new = max(phys.p_min, p_new)
             end
             @inbounds u_arr[i, j, k, ip] = p_new
@@ -427,10 +439,11 @@ function _gpu_reflux_mhd!(solver::LF.FluidSolver{Eq}, lev::Int)::Nothing where {
     use_boris = phys.use_boris_simple
     use_b0_flag = use_boris && LF.has_b0(phys)
     tab_b0 = _needs_tabulated_b0(phys)
-    phys_dev = tab_b0 ? _with_b0_field(phys, nothing) : phys
     b0_entries = (use_b0_flag && tab_b0) ? cache.b0_cell_descs[l].entries : nothing
-    plo = use_b0_flag ? AMReX.prob_lo(solver.grid, lev) : (0.0, 0.0, 0.0)
-    dx = use_b0_flag ? AMReX.cell_size(solver.grid, lev) : (1.0, 1.0, 1.0)
+    z0 = zero(_AMREX_FT)
+    o1 = one(_AMREX_FT)
+    plo = use_b0_flag ? _AMREX_FT.(AMReX.prob_lo(solver.grid, lev)) : (z0, z0, z0)
+    dx = use_b0_flag ? _AMREX_FT.(AMReX.cell_size(solver.grid, lev)) : (o1, o1, o1)
     mzf = mz * n_fabs
     wg = _choose_wg(mx, my, mzf; max_threads = 256)
 
@@ -438,13 +451,13 @@ function _gpu_reflux_mhd!(solver::LF.FluidSolver{Eq}, lev::Int)::Nothing where {
         c_desc = _get_desc(cons_mf)
         _reflux_pack_mhd_kernel!(cache.backend)(
             c_desc.entries, u_desc.entries, b0_entries,
-            mz, plo, dx, phys_dev, use_boris, use_b0_flag, Val(Eq), Val(nv);
+            mz, plo, dx, cache.phys_dev, use_boris, use_b0_flag, Val(Eq), Val(nv);
             ndrange = (mx, my, mzf), workgroupsize = wg,
         )
         AMReX.reflux!(solver.flux_regs[l], cons_mf; srccomp = 0, destcomp = 0, numcomp = nf)
         _reflux_unpack_mhd_kernel!(cache.backend)(
             u_desc.entries, c_desc.entries, b0_entries,
-            mz, plo, dx, phys_dev, use_boris, use_b0_flag, Val(Eq), Val(nv);
+            mz, plo, dx, cache.phys_dev, use_boris, use_b0_flag, Val(Eq), Val(nv);
             ndrange = (mx, my, mzf), workgroupsize = wg,
         )
     end
@@ -453,8 +466,8 @@ end
 
 @kernel function _reflux_pack_56mom_kernel!(
         c_entries, @Const(u_entries), @Const(max_nz::Int),
-        @Const(inv_gm1::NTuple{NF, Float64}), ::Val{Eq}, ::Val{NV}, ::Val{NF},
-    ) where {Eq, NV, NF}
+        @Const(inv_gm1::NTuple{NF, FT}), ::Val{Eq}, ::Val{NV}, ::Val{NF},
+    ) where {FT <: AbstractFloat, Eq, NV, NF}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -465,23 +478,25 @@ end
         @inbounds for n in 1:NV
             c_arr[i, j, k, n] = u_arr[i, j, k, n]
         end
+        half = FT(0.5)
+        tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
         @inbounds for f in 1:NF
-            rho = max(1.0e-30, u_arr[i, j, k, LF.iFluidRho(Eq, f)])
+            rho = max(tiny, u_arr[i, j, k, LF.iFluidRho(Eq, f)])
             mx = u_arr[i, j, k, LF.iFluidMx(Eq, f)]
             my = u_arr[i, j, k, LF.iFluidMy(Eq, f)]
             mz = u_arr[i, j, k, LF.iFluidMz(Eq, f)]
             p = u_arr[i, j, k, LF.iFluidP(Eq, f)]
-            c_arr[i, j, k, NV + f] = inv_gm1[f] * p + 0.5 * (mx * mx + my * my + mz * mz) / rho
+            c_arr[i, j, k, NV + f] = inv_gm1[f] * p + half * (mx * mx + my * my + mz * mz) / rho
         end
     end
 end
 
 @kernel function _reflux_unpack_56mom_kernel!(
         u_entries, @Const(c_entries), @Const(max_nz::Int),
-        @Const(gm1::NTuple{NF, Float64}), @Const(rho_floor::Float64), @Const(p_floor::Float64),
-        @Const(use_noncons::Bool), @Const(has_pe::Bool), @Const(pe_floor::Float64),
+        @Const(gm1::NTuple{NF, FT}), @Const(rho_floor::FT), @Const(p_floor::FT),
+        @Const(use_noncons::Bool), @Const(has_pe::Bool), @Const(pe_floor::FT),
         ::Val{Eq}, ::Val{NV}, ::Val{NF},
-    ) where {Eq, NV, NF}
+    ) where {FT <: AbstractFloat, Eq, NV, NF}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -492,6 +507,7 @@ end
         @inbounds for n in 1:NV
             u_arr[i, j, k, n] = c_arr[i, j, k, n]
         end
+        half = FT(0.5)
         @inbounds for f in 1:NF
             rho = max(rho_floor, c_arr[i, j, k, LF.iFluidRho(Eq, f)])
             u_arr[i, j, k, LF.iFluidRho(Eq, f)] = rho
@@ -499,7 +515,7 @@ end
                 mx = c_arr[i, j, k, LF.iFluidMx(Eq, f)]
                 my = c_arr[i, j, k, LF.iFluidMy(Eq, f)]
                 mz = c_arr[i, j, k, LF.iFluidMz(Eq, f)]
-                e_int = c_arr[i, j, k, NV + f] - 0.5 * (mx * mx + my * my + mz * mz) / rho
+                e_int = c_arr[i, j, k, NV + f] - half * (mx * mx + my * my + mz * mz) / rho
                 p_new = max(p_floor, gm1[f] * e_int)
             else
                 p_new = max(p_floor, c_arr[i, j, k, LF.iFluidP(Eq, f)])
@@ -507,7 +523,7 @@ end
             u_arr[i, j, k, LF.iFluidP(Eq, f)] = p_new
             if Eq <: LF.SixMomentEq
                 pp = c_arr[i, j, k, LF.iFluidPpar(Eq, f)]
-                u_arr[i, j, k, LF.iFluidPpar(Eq, f)] = clamp(pp, p_floor, 3.0 * p_new - 2.0 * p_floor)
+                u_arr[i, j, k, LF.iFluidPpar(Eq, f)] = clamp(pp, p_floor, FT(3) * p_new - FT(2) * p_floor)
             end
         end
         if has_pe
@@ -517,8 +533,9 @@ end
 end
 
 @kernel function _reflux_pack_10mom_kernel!(
-        c_entries, @Const(u_entries), @Const(max_nz::Int), ::Val{Eq}, ::Val{NV}, ::Val{NF},
-    ) where {Eq, NV, NF}
+        c_entries, @Const(u_entries), @Const(max_nz::Int), @Const(tiny::FT),
+        ::Val{Eq}, ::Val{NV}, ::Val{NF},
+    ) where {FT <: AbstractFloat, Eq, NV, NF}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -530,7 +547,7 @@ end
             c_arr[i, j, k, n] = u_arr[i, j, k, n]
         end
         @inbounds for f in 1:NF
-            inv_r = 1.0 / max(1.0e-30, u_arr[i, j, k, LF.iFluidRho(Eq, f)])
+            inv_r = one(FT) / max(tiny, u_arr[i, j, k, LF.iFluidRho(Eq, f)])
             mx = u_arr[i, j, k, LF.iFluidMx(Eq, f)]
             my = u_arr[i, j, k, LF.iFluidMy(Eq, f)]
             mz = u_arr[i, j, k, LF.iFluidMz(Eq, f)]
@@ -546,8 +563,8 @@ end
 
 @kernel function _reflux_unpack_10mom_kernel!(
         u_entries, @Const(c_entries), @Const(max_nz::Int),
-        @Const(rho_floor::Float64), @Const(p_min::Float64), ::Val{Eq}, ::Val{NV}, ::Val{NF},
-    ) where {Eq, NV, NF}
+        @Const(rho_floor::FT), @Const(p_min::FT), ::Val{Eq}, ::Val{NV}, ::Val{NF},
+    ) where {FT <: AbstractFloat, Eq, NV, NF}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -561,7 +578,7 @@ end
         @inbounds for f in 1:NF
             rho = max(rho_floor, c_arr[i, j, k, LF.iFluidRho(Eq, f)])
             u_arr[i, j, k, LF.iFluidRho(Eq, f)] = rho
-            inv_r = 1.0 / rho
+            inv_r = one(FT) / rho
             mx = c_arr[i, j, k, LF.iFluidMx(Eq, f)]
             my = c_arr[i, j, k, LF.iFluidMy(Eq, f)]
             mz = c_arr[i, j, k, LF.iFluidMz(Eq, f)]
@@ -599,29 +616,30 @@ function LF._gpu_reflux_level!(solver::LF.FluidSolver{Eq}, lev::Int)::Nothing wh
     (mx == 0 || my == 0 || mz == 0) && return nothing
     mzf = mz * n_fabs
     wg = _choose_wg(mx, my, mzf; max_threads = 256)
+    tiny_f = _AMREX_FT === Float64 ? 1.0e-30 : _AMREX_FT(1.0e-20)
 
     if Eq <: LF.TenMomentEq
-        rho_floor = phys.rho_min > 0.0 ? phys.rho_min : 1.0e-30
+        rho_floor = phys.rho_min > 0.0 ? _AMREX_FT(phys.rho_min) : tiny_f
         LF.with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nv, 0; init_val = 0.0) do cons_mf
             c_desc = _get_desc(cons_mf)
             _reflux_pack_10mom_kernel!(cache.backend)(
-                c_desc.entries, u_desc.entries, mz, Val(Eq), Val(nv), Val(n_fl);
+                c_desc.entries, u_desc.entries, mz, tiny_f, Val(Eq), Val(nv), Val(n_fl);
                 ndrange = (mx, my, mzf), workgroupsize = wg,
             )
             AMReX.reflux!(solver.flux_regs[l], cons_mf; srccomp = 0, destcomp = 0, numcomp = nv)
             _reflux_unpack_10mom_kernel!(cache.backend)(
-                u_desc.entries, c_desc.entries, mz, rho_floor, phys.p_min, Val(Eq), Val(nv), Val(n_fl);
+                u_desc.entries, c_desc.entries, mz, rho_floor, _AMREX_FT(phys.p_min), Val(Eq), Val(nv), Val(n_fl);
                 ndrange = (mx, my, mzf), workgroupsize = wg,
             )
         end
     else
-        inv_gm1 = NTuple{n_fl, Float64}(ntuple(f -> Float64(phys.inv_gamma_m1[f]), Val(n_fl)))
-        gm1 = NTuple{n_fl, Float64}(ntuple(f -> Float64(phys.gamma_m1[f]), Val(n_fl)))
-        rho_floor = phys.rho_min > 0.0 ? phys.rho_min : 1.0e-30
-        p_floor = phys.p_min > 0.0 ? phys.p_min : 1.0e-30
+        inv_gm1 = NTuple{n_fl, _AMREX_FT}(ntuple(f -> _AMREX_FT(phys.inv_gamma_m1[f]), Val(n_fl)))
+        gm1 = NTuple{n_fl, _AMREX_FT}(ntuple(f -> _AMREX_FT(phys.gamma_m1[f]), Val(n_fl)))
+        rho_floor = phys.rho_min > 0.0 ? _AMREX_FT(phys.rho_min) : tiny_f
+        p_floor = phys.p_min > 0.0 ? _AMREX_FT(phys.p_min) : tiny_f
         use_noncons = hasproperty(phys, :use_non_conservative) && phys.use_non_conservative
         has_pe = (Eq <: LF.MultiIonEq) && LF.use_pe(Eq)
-        pe_floor = has_pe ? (phys.pe_min >= 0.0 ? phys.pe_min : 1.0e-30) : 0.0
+        pe_floor = has_pe ? (phys.pe_min >= 0.0 ? _AMREX_FT(phys.pe_min) : tiny_f) : zero(_AMREX_FT)
         LF.with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nf, 0; init_val = 0.0) do cons_mf
             c_desc = _get_desc(cons_mf)
             _reflux_pack_56mom_kernel!(cache.backend)(
@@ -647,22 +665,22 @@ end
         m_entries,
         @Const(u_entries),
         @Const(max_nz::Int),
-        @Const(plo::NTuple{3, Float64}),
-        @Const(dx::NTuple{3, Float64}),
-        @Const(inv_2dx::Float64), @Const(inv_2dy::Float64), @Const(inv_2dz::Float64),
+        @Const(plo::NTuple{3, FT}),
+        @Const(dx::NTuple{3, FT}),
+        @Const(inv_2dx::FT), @Const(inv_2dy::FT), @Const(inv_2dz::FT),
         @Const(active::NTuple{3, Bool}),
         @Const(shapes_tup),
         @Const(gvars_tup::NTuple{NG, Int}),
-        @Const(thresh::Float64),
+        @Const(thresh::FT),
         @Const(do_grad::Bool),
         @Const(has_curl_b::Bool),
         @Const(bx_i::Int), @Const(by_i::Int), @Const(bz_i::Int),
-        @Const(curl_b_thresh::Float64),
+        @Const(curl_b_thresh::FT),
         @Const(lohner_tup::NTuple{NL, Int}),
         @Const(has_lohner::Bool),
-        @Const(lohner_thresh::Float64),
-        @Const(lohner_eps::Float64),
-    ) where {NG, NL}
+        @Const(lohner_thresh::FT),
+        @Const(lohner_eps::FT),
+    ) where {FT <: AbstractFloat, NG, NL}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -685,14 +703,18 @@ end
         end
 
         uarr = @inbounds u_entries[fab_idx].arr
+        z0 = zero(FT)
+        two = FT(2)
+        eps_g = FT === Float64 ? 1.0e-12 : FT(1.0e-6)
+        tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
         if !tagged && do_grad
             @inbounds for gv in gvars_tup
                 v0 = uarr[i, j, k, gv]
-                denom = max(abs(v0), 1.0e-12)
-                gmax = 0.0
-                active[1] && (gmax = max(gmax, abs(uarr[i + 1, j, k, gv] - uarr[i - 1, j, k, gv]) / (2.0 * denom)))
-                active[2] && (gmax = max(gmax, abs(uarr[i, j + 1, k, gv] - uarr[i, j - 1, k, gv]) / (2.0 * denom)))
-                active[3] && (gmax = max(gmax, abs(uarr[i, j, k + 1, gv] - uarr[i, j, k - 1, gv]) / (2.0 * denom)))
+                denom = max(abs(v0), eps_g)
+                gmax = z0
+                active[1] && (gmax = max(gmax, abs(uarr[i + 1, j, k, gv] - uarr[i - 1, j, k, gv]) / (two * denom)))
+                active[2] && (gmax = max(gmax, abs(uarr[i, j + 1, k, gv] - uarr[i, j - 1, k, gv]) / (two * denom)))
+                active[3] && (gmax = max(gmax, abs(uarr[i, j, k + 1, gv] - uarr[i, j, k - 1, gv]) / (two * denom)))
                 if gmax >= thresh
                     tagged = true
                     break
@@ -702,12 +724,12 @@ end
 
         if !tagged && has_curl_b
             @inbounds begin
-                dBz_dy = active[2] ? (uarr[i, j + 1, k, bz_i] - uarr[i, j - 1, k, bz_i]) * inv_2dy : 0.0
-                dBy_dz = active[3] ? (uarr[i, j, k + 1, by_i] - uarr[i, j, k - 1, by_i]) * inv_2dz : 0.0
-                dBx_dz = active[3] ? (uarr[i, j, k + 1, bx_i] - uarr[i, j, k - 1, bx_i]) * inv_2dz : 0.0
-                dBz_dx = active[1] ? (uarr[i + 1, j, k, bz_i] - uarr[i - 1, j, k, bz_i]) * inv_2dx : 0.0
-                dBy_dx = active[1] ? (uarr[i + 1, j, k, by_i] - uarr[i - 1, j, k, by_i]) * inv_2dx : 0.0
-                dBx_dy = active[2] ? (uarr[i, j + 1, k, bx_i] - uarr[i, j - 1, k, bx_i]) * inv_2dy : 0.0
+                dBz_dy = active[2] ? (uarr[i, j + 1, k, bz_i] - uarr[i, j - 1, k, bz_i]) * inv_2dy : z0
+                dBy_dz = active[3] ? (uarr[i, j, k + 1, by_i] - uarr[i, j, k - 1, by_i]) * inv_2dz : z0
+                dBx_dz = active[3] ? (uarr[i, j, k + 1, bx_i] - uarr[i, j, k - 1, bx_i]) * inv_2dz : z0
+                dBz_dx = active[1] ? (uarr[i + 1, j, k, bz_i] - uarr[i - 1, j, k, bz_i]) * inv_2dx : z0
+                dBy_dx = active[1] ? (uarr[i + 1, j, k, by_i] - uarr[i - 1, j, k, by_i]) * inv_2dx : z0
+                dBx_dy = active[2] ? (uarr[i, j + 1, k, bx_i] - uarr[i, j - 1, k, bx_i]) * inv_2dy : z0
                 jmag = hypot(dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy)
                 jmag >= curl_b_thresh && (tagged = true)
             end
@@ -716,23 +738,23 @@ end
         if !tagged && has_lohner
             @inbounds for lv in lohner_tup
                 uc = uarr[i, j, k, lv]
-                num2 = 0.0; den2 = 0.0
+                num2 = z0; den2 = z0
                 if active[1]
                     up = uarr[i + 1, j, k, lv]; um = uarr[i - 1, j, k, lv]
-                    num2 += (up - 2.0 * uc + um)^2
-                    den2 += (abs(up - uc) + abs(uc - um) + lohner_eps * (abs(up) + 2.0 * abs(uc) + abs(um)))^2
+                    num2 += (up - two * uc + um)^2
+                    den2 += (abs(up - uc) + abs(uc - um) + lohner_eps * (abs(up) + two * abs(uc) + abs(um)))^2
                 end
                 if active[2]
                     up = uarr[i, j + 1, k, lv]; um = uarr[i, j - 1, k, lv]
-                    num2 += (up - 2.0 * uc + um)^2
-                    den2 += (abs(up - uc) + abs(uc - um) + lohner_eps * (abs(up) + 2.0 * abs(uc) + abs(um)))^2
+                    num2 += (up - two * uc + um)^2
+                    den2 += (abs(up - uc) + abs(uc - um) + lohner_eps * (abs(up) + two * abs(uc) + abs(um)))^2
                 end
                 if active[3]
                     up = uarr[i, j, k + 1, lv]; um = uarr[i, j, k - 1, lv]
-                    num2 += (up - 2.0 * uc + um)^2
-                    den2 += (abs(up - uc) + abs(uc - um) + lohner_eps * (abs(up) + 2.0 * abs(uc) + abs(um)))^2
+                    num2 += (up - two * uc + um)^2
+                    den2 += (abs(up - uc) + abs(uc - um) + lohner_eps * (abs(up) + two * abs(uc) + abs(um)))^2
                 end
-                chi = den2 > 1.0e-30 ? sqrt(num2 / den2) : 0.0
+                chi = den2 > tiny ? sqrt(num2 / den2) : z0
                 if chi >= lohner_thresh
                     tagged = true
                     break
@@ -758,19 +780,19 @@ function LF._gpu_amr_build_tag_masks!(
     gvar = clamp(solver.amr_cfg.grad_var, 1, nv_eq)
     gvars_vec = isempty(solver.amr_cfg.grad_vars) ? Int[gvar] : Int[clamp(v, 1, nv_eq) for v in solver.amr_cfg.grad_vars]
     gvars_tup = Tuple(gvars_vec)
-    thresh = solver.amr_cfg.grad_threshold
-    do_grad = thresh > 0.0
-    curl_b_thresh = solver.amr_cfg.curl_b_threshold
-    has_curl_b = LF.use_b(Eq) && curl_b_thresh > 0.0
+    thresh = _AMREX_FT(solver.amr_cfg.grad_threshold)
+    do_grad = solver.amr_cfg.grad_threshold > 0.0
+    curl_b_thresh = _AMREX_FT(solver.amr_cfg.curl_b_threshold)
+    has_curl_b = LF.use_b(Eq) && solver.amr_cfg.curl_b_threshold > 0.0
     bx_i = LF.use_b(Eq) ? LF.iBx(Eq) : 1
     by_i = LF.use_b(Eq) ? LF.iBy(Eq) : 1
     bz_i = LF.use_b(Eq) ? LF.iBz(Eq) : 1
 
     lohner_vec = Int[clamp(v, 1, nv_eq) for v in solver.amr_cfg.lohner_vars]
     lohner_tup = Tuple(lohner_vec)
-    lohner_thresh = solver.amr_cfg.lohner_threshold
-    lohner_eps = solver.amr_cfg.lohner_eps
-    has_lohner = !isempty(lohner_vec) && lohner_thresh > 0.0
+    lohner_thresh = _AMREX_FT(solver.amr_cfg.lohner_threshold)
+    lohner_eps = _AMREX_FT(solver.amr_cfg.lohner_eps)
+    has_lohner = !isempty(lohner_vec) && solver.amr_cfg.lohner_threshold > 0.0
 
     shapes = solver.amr_cfg.refine_shapes
     shapes_isbits = length(shapes) <= 16 && all(s -> isbitstype(typeof(s)), shapes)
@@ -787,11 +809,11 @@ function LF._gpu_amr_build_tag_masks!(
         mx, my, mz = Int.(m_desc.max_valid_dims)
         (mx == 0 || my == 0 || mz == 0) && continue
 
-        plo = AMReX.prob_lo(grid, lev)
-        dx = AMReX.cell_size(grid, lev)
-        inv_2dx = active[1] ? 0.5 / dx[1] : 0.0
-        inv_2dy = active[2] ? 0.5 / dx[2] : 0.0
-        inv_2dz = active[3] ? 0.5 / dx[3] : 0.0
+        plo = _AMREX_FT.(AMReX.prob_lo(grid, lev))
+        dx = _AMREX_FT.(AMReX.cell_size(grid, lev))
+        inv_2dx = active[1] ? _AMREX_FT(0.5) / dx[1] : zero(_AMREX_FT)
+        inv_2dy = active[2] ? _AMREX_FT(0.5) / dx[2] : zero(_AMREX_FT)
+        inv_2dz = active[3] ? _AMREX_FT(0.5) / dx[3] : zero(_AMREX_FT)
         mzf = mz * n_fabs
         wg = _choose_wg(mx, my, mzf; max_threads = 256)
 

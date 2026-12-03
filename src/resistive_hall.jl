@@ -5,16 +5,18 @@
 end
 
 @inline function _face_center_coords(
-        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        plo::NTuple{3, T}, dx::NTuple{3, T},
         i::Int, j::Int, k::Int, dir::Int,
-    )::NTuple{3, Float64}
-    ox = dir == 1 ? 0.0 : 0.5
-    oy = dir == 2 ? 0.0 : 0.5
-    oz = dir == 3 ? 0.0 : 0.5
+    )::NTuple{3, T} where {T <: AbstractFloat}
+    half = T(0.5)
+    z0 = zero(T)
+    ox = dir == 1 ? z0 : half
+    oy = dir == 2 ? z0 : half
+    oz = dir == 3 ? z0 : half
     return (
-        plo[1] + (i + ox) * dx[1],
-        plo[2] + (j + oy) * dx[2],
-        plo[3] + (k + oz) * dx[3],
+        plo[1] + (T(i) + ox) * dx[1],
+        plo[2] + (T(j) + oy) * dx[2],
+        plo[3] + (T(k) + oz) * dx[3],
     )
 end
 

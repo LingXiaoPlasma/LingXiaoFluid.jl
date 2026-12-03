@@ -19,14 +19,14 @@ end
 HLL-type numerical flux combination used by Linde (HLLE) and Sokolov (Artificial Wind).
 """
 @inline function hll_combine(
-        c_left::Float64, c_right::Float64,
-        fL::SVector{NF, Float64}, fR::SVector{NF, Float64},
-        uL::SVector{NF, Float64}, uR::SVector{NF, Float64},
-        unL::Float64, unR::Float64,
-    ) where {NF}
+        c_left::T, c_right::T,
+        fL::SVector{NF, T}, fR::SVector{NF, T},
+        uL::SVector{NF, T}, uR::SVector{NF, T},
+        unL::T, unR::T,
+    ) where {NF, T <: AbstractFloat}
     denom = c_right - c_left
-    wL = denom > 0.0 ? c_right / denom : 0.5
-    wR = 1.0 - wL
+    wL = denom > zero(T) ? c_right / denom : T(0.5)
+    wR = one(T) - wL
     diff = c_right * wR
     flux = wR * fR + wL * fL - diff * (uR - uL)
     face_un = wR * unR + wL * unL

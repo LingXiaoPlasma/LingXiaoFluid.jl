@@ -106,14 +106,14 @@ end
             k = Int(ue.valid_lo[3]) + tz0
             if Bit.is_true_leaf(cs_entries[fab_idx].arr[i, j, k, 1])
                 u_arr = ue.arr
-                rho = u_arr[i, j, k, LF.iRho(Eq)]
-                mx = u_arr[i, j, k, LF.iRhoUx(Eq)]
-                my = u_arr[i, j, k, LF.iRhoUy(Eq)]
-                mz = u_arr[i, j, k, LF.iRhoUz(Eq)]
-                bx = u_arr[i, j, k, LF.iBx(Eq)]
-                by = u_arr[i, j, k, LF.iBy(Eq)]
-                bz = u_arr[i, j, k, LF.iBz(Eq)]
-                p = u_arr[i, j, k, LF.iP(Eq)]
+                rho = Float64(u_arr[i, j, k, LF.iRho(Eq)])
+                mx = Float64(u_arr[i, j, k, LF.iRhoUx(Eq)])
+                my = Float64(u_arr[i, j, k, LF.iRhoUy(Eq)])
+                mz = Float64(u_arr[i, j, k, LF.iRhoUz(Eq)])
+                bx = Float64(u_arr[i, j, k, LF.iBx(Eq)])
+                by = Float64(u_arr[i, j, k, LF.iBy(Eq)])
+                bz = Float64(u_arr[i, j, k, LF.iBz(Eq)])
+                p = Float64(u_arr[i, j, k, LF.iP(Eq)])
 
                 s1 += rho * dV
                 s2 += mx * dV; s3 += my * dV; s4 += mz * dV
@@ -240,26 +240,30 @@ end
             if Bit.is_true_leaf(cs_entries[fab_idx].arr[i, j, k, 1])
                 u_arr = ue.arr
                 for f in 1:NF
-                    rho = u_arr[i, j, k, LF.iFluidRho(Eq, f)]
-                    mx = u_arr[i, j, k, LF.iFluidMx(Eq, f)]
-                    my = u_arr[i, j, k, LF.iFluidMy(Eq, f)]
-                    mz = u_arr[i, j, k, LF.iFluidMz(Eq, f)]
+                    rho = Float64(u_arr[i, j, k, LF.iFluidRho(Eq, f)])
+                    mx = Float64(u_arr[i, j, k, LF.iFluidMx(Eq, f)])
+                    my = Float64(u_arr[i, j, k, LF.iFluidMy(Eq, f)])
+                    mz = Float64(u_arr[i, j, k, LF.iFluidMz(Eq, f)])
                     s1 += rho * dV
                     s2 += mx * dV; s3 += my * dV; s4 += mz * dV
                     ek = 0.5 * (mx * mx + my * my + mz * mz) / max(1.0e-30, rho)
                     ei = if Eq <: LF.TenMomentEq
-                        0.5 * (u_arr[i, j, k, LF.iFluidPxx(Eq, f)] + u_arr[i, j, k, LF.iFluidPyy(Eq, f)] + u_arr[i, j, k, LF.iFluidPzz(Eq, f)])
+                        0.5 * (
+                            Float64(u_arr[i, j, k, LF.iFluidPxx(Eq, f)]) +
+                            Float64(u_arr[i, j, k, LF.iFluidPyy(Eq, f)]) +
+                            Float64(u_arr[i, j, k, LF.iFluidPzz(Eq, f)])
+                        )
                     else
-                        inv_gm1[f] * u_arr[i, j, k, LF.iFluidP(Eq, f)]
+                        inv_gm1[f] * Float64(u_arr[i, j, k, LF.iFluidP(Eq, f)])
                     end
                     s5 += (ei + ek) * dV
                 end
-                bx = u_arr[i, j, k, LF.iBx(Eq)]
-                by = u_arr[i, j, k, LF.iBy(Eq)]
-                bz = u_arr[i, j, k, LF.iBz(Eq)]
-                ex = u_arr[i, j, k, LF.iEx(Eq)]
-                ey = u_arr[i, j, k, LF.iEy(Eq)]
-                ez = u_arr[i, j, k, LF.iEz(Eq)]
+                bx = Float64(u_arr[i, j, k, LF.iBx(Eq)])
+                by = Float64(u_arr[i, j, k, LF.iBy(Eq)])
+                bz = Float64(u_arr[i, j, k, LF.iBz(Eq)])
+                ex = Float64(u_arr[i, j, k, LF.iEx(Eq)])
+                ey = Float64(u_arr[i, j, k, LF.iEy(Eq)])
+                ez = Float64(u_arr[i, j, k, LF.iEz(Eq)])
                 eb = 0.5 * (bx * bx + by * by + bz * bz)
                 ee = 0.5 * (ex * ex + ey * ey + ez * ez) * inv_c2
                 s6 += (eb + ee) * dV
@@ -639,9 +643,9 @@ end
 
 @kernel function _extract_pic_kernel!(
         b_entries, m_entries, @Const(u_entries), @Const(b0_entries),
-        @Const(max_nz::Int), @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
+        @Const(max_nz::Int), @Const(plo::NTuple{3, FT}), @Const(dx::NTuple{3, FT}),
         phys, ::Val{Eq},
-    ) where {Eq}
+    ) where {FT <: AbstractFloat, Eq}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -649,13 +653,15 @@ end
     if tx <= Int(ue.valid_dims[1]) && ty <= Int(ue.valid_dims[2]) && tz <= Int(ue.valid_dims[3])
         i = Int(ue.valid_lo[1]) + tx - 1; j = Int(ue.valid_lo[2]) + ty - 1; k = Int(ue.valid_lo[3]) + tz - 1
 
+        z0 = zero(FT)
+        tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
         b0 = if b0_entries !== nothing
             b0_arr = @inbounds b0_entries[fab_idx].arr
             @inbounds (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])
         elseif LF.has_b0(phys)
             LF.eval_b0(phys, LF.cell_center(plo, dx, i, j, k)...)
         else
-            (0.0, 0.0, 0.0)
+            (z0, z0, z0)
         end
 
         u_arr = ue.arr
@@ -665,8 +671,8 @@ end
             b_arr[i, j, k, 1] = u_arr[i, j, k, LF.iBx(Eq)] + b0[1]
             b_arr[i, j, k, 2] = u_arr[i, j, k, LF.iBy(Eq)] + b0[2]
             b_arr[i, j, k, 3] = u_arr[i, j, k, LF.iBz(Eq)] + b0[3]
-            rho = max(1.0e-30, u_arr[i, j, k, LF.iRho(Eq)])
-            inv_rho = 1.0 / rho
+            rho = max(tiny, u_arr[i, j, k, LF.iRho(Eq)])
+            inv_rho = one(FT) / rho
             m_arr[i, j, k, 1] = rho
             m_arr[i, j, k, 2] = u_arr[i, j, k, LF.iRhoUx(Eq)] * inv_rho
             m_arr[i, j, k, 3] = u_arr[i, j, k, LF.iRhoUy(Eq)] * inv_rho
@@ -691,16 +697,15 @@ function LF._gpu_extract_pic_coupling_state!(
     b_desc = _get_desc(dst_B)
     m_desc = _get_desc(dst_moments)
     tab_b0 = _needs_tabulated_b0(solver.phys)
-    phys_dev = tab_b0 ? _with_b0_field(solver.phys, nothing) : solver.phys
     b0_entries = tab_b0 ? cache.b0_cell_descs[l].entries : nothing
-    plo = AMReX.prob_lo(solver.grid, lev)
-    dx = AMReX.cell_size(solver.grid, lev)
+    plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
+    dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
     mzf = mz * n_fabs
     wg = _choose_wg(mx, my, mzf; max_threads = 256)
 
     _extract_pic_kernel!(cache.backend)(
         b_desc.entries, m_desc.entries, u_desc.entries, b0_entries,
-        mz, plo, dx, phys_dev, Val(Eq);
+        mz, plo, dx, cache.phys_dev, Val(Eq);
         ndrange = (mx, my, mzf), workgroupsize = wg,
     )
     return nothing
@@ -708,9 +713,9 @@ end
 
 @kernel function _inject_pic_kernel!(
         u_entries, @Const(cs_entries), @Const(b_entries), @Const(m_entries), @Const(b0_entries),
-        @Const(max_nz::Int), @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
-        phys, @Const(alpha::Float64), ::Val{Eq},
-    ) where {Eq}
+        @Const(max_nz::Int), @Const(plo::NTuple{3, FT}), @Const(dx::NTuple{3, FT}),
+        phys, @Const(alpha::FT), ::Val{Eq},
+    ) where {FT <: AbstractFloat, Eq}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -719,16 +724,17 @@ end
         i = Int(ue.valid_lo[1]) + tx - 1; j = Int(ue.valid_lo[2]) + ty - 1; k = Int(ue.valid_lo[3]) + tz - 1
 
         if Bit.is_pic_active(@inbounds cs_entries[fab_idx].arr[i, j, k, 1])
+            z0 = zero(FT)
             b0 = if b0_entries !== nothing
                 b0_arr = @inbounds b0_entries[fab_idx].arr
                 @inbounds (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])
             elseif LF.has_b0(phys)
                 LF.eval_b0(phys, LF.cell_center(plo, dx, i, j, k)...)
             else
-                (0.0, 0.0, 0.0)
+                (z0, z0, z0)
             end
 
-            om = 1.0 - alpha
+            om = one(FT) - alpha
             u_arr = ue.arr
             b_arr = @inbounds b_entries[fab_idx].arr
             m_arr = @inbounds m_entries[fab_idx].arr
@@ -763,16 +769,15 @@ function LF._gpu_inject_pic_feedback!(
     b_desc = _get_desc(src_B)
     m_desc = _get_desc(src_moments)
     tab_b0 = _needs_tabulated_b0(solver.phys)
-    phys_dev = tab_b0 ? _with_b0_field(solver.phys, nothing) : solver.phys
     b0_entries = tab_b0 ? cache.b0_cell_descs[l].entries : nothing
-    plo = AMReX.prob_lo(solver.grid, lev)
-    dx = AMReX.cell_size(solver.grid, lev)
+    plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
+    dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
     mzf = mz * n_fabs
     wg = _choose_wg(mx, my, mzf; max_threads = 256)
 
     _inject_pic_kernel!(cache.backend)(
         u_desc.entries, cs_desc.entries, b_desc.entries, m_desc.entries, b0_entries,
-        mz, plo, dx, phys_dev, alpha, Val(Eq);
+        mz, plo, dx, cache.phys_dev, _AMREX_FT(alpha), Val(Eq);
         ndrange = (mx, my, mzf), workgroupsize = wg,
     )
     return nothing
@@ -957,7 +962,7 @@ function LF._gpu_apply_exosphere_sources!(
 
     if can_gpu
         cache = _get_gpu_cache(solver)
-        phys_dev = _needs_tabulated_b0(phys) ? _with_b0_field(phys, nothing) : phys
+        phys_dev = cache.phys_dev
         ch_dev = src.channels isa AbstractVector ? _PerSpeciesChannels(Tuple(src.channels)) : src.channels
         smap = Tuple(src.species_map)
         nsp = length(smap)
@@ -1008,7 +1013,7 @@ function LF._gpu_apply_exosphere_sources!(
                 skip_kin && Bit.is_kinetic_active(st) && continue
                 xc, yc, zc = LF.cell_center(plo, dx, i, j, k)
                 pos = SVector{3, Float64}(xc, yc, zc)
-                uc = LF._load_svec(arr, i, j, k, Val(nv))
+                uc = SVector{nv, Float64}(LF._load_svec(arr, i, j, k, Val(nv)))
                 unew = if phys isa LF.MhdPhysics
                     LF._apply_singlefluid_exo_cell(phys, uc, pos, src, t_now, dt)
                 else
