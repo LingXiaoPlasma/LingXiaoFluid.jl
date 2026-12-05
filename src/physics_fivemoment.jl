@@ -185,7 +185,8 @@ end
         F[NV + f] = (e_hd + p) * un
     end
 
-    # Maxwell + GLM fluxes: ∂B/∂t + ∇×E + ∇(c HypB) = 0, ∂E/∂t - c^2 ∇×B + c^2 ∇(HypE) = -c^2 J
+    # Symmetric GLM Maxwell fluxes:
+    # ∂B/∂t + ∇×E + ∇(c HypB) = 0, ∂E/∂t - c^2 ∇×B + c ∇(HypE) = -c^2 J
     bx = w[iBx(Eq)]; by = w[iBy(Eq)]; bz = w[iBz(Eq)]
     ex = w[iEx(Eq)]; ey = w[iEy(Eq)]; ez = w[iEz(Eq)]
     hb = w[iHypB(Eq)]; he = w[iHypE(Eq)]
@@ -196,52 +197,73 @@ end
     F[iBy(Eq)] = nz * ex - nx * ez + c * ny * hb
     F[iBz(Eq)] = nx * ey - ny * ex + c * nz * hb
     # -c^2 (n × B)
-    F[iEx(Eq)] = -c2 * (ny * bz - nz * by) + c2 * nx * he
-    F[iEy(Eq)] = -c2 * (nz * bx - nx * bz) + c2 * ny * he
-    F[iEz(Eq)] = -c2 * (nx * by - ny * bx) + c2 * nz * he
+    F[iEx(Eq)] = -c2 * (ny * bz - nz * by) + c * nx * he
+    F[iEy(Eq)] = -c2 * (nz * bx - nx * bz) + c * ny * he
+    F[iEz(Eq)] = -c2 * (nx * by - ny * bx) + c * nz * he
     # GLM scalars
     bn = dir == 1 ? bx : (dir == 2 ? by : bz)
     en = dir == 1 ? ex : (dir == 2 ? ey : ez)
     F[iHypB(Eq)] = c * bn
-    F[iHypE(Eq)] = en
+    F[iHypE(Eq)] = c * en
 
     return SVector{NFLX, FT}(F), SVector{NFLX, FT}(U)
 end
 
 @inline function face_flux(
-        phys::FiveMomentPhysics{NF, NV, UseB0, BF, FT}, ::AbstractFluxScheme,
+        phys::FiveMomentPhysics{NF, NV, UseB0, BF, FT}, ::Flx,
         wL::SVector{NV, FT}, wR::SVector{NV, FT},
         dir::Int, ::NTuple{3, FT},
-    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
+    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat, Flx <: AbstractFluxScheme}
     Eq = FiveMomentEq{NF}
     NFLX = nflux(Eq)
     NFC = NFLX + 1
     z0 = zero(FT)
+    o1 = one(FT)
     half = FT(0.5)
     tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
 
     fL, uL = _fivemom_phys_flux(phys, wL, dir)
     fR, uR = _fivemom_phys_flux(phys, wR, dir)
 
-    # Fluid wave speed vs speed of light
-    c_fluid = z0
+    out = MVector{NFC, FT}(undef)
+    c_max_fluid = z0
+
     @inbounds for f in 1:NF
-        for w in (wL, wR)
-            rho = max(tiny, w[iFluidRho(Eq, f)])
-            cs = sqrt(phys.gamma[f] * max(z0, w[iFluidP(Eq, f)]) / rho)
-            un = dir == 1 ? w[iFluidMx(Eq, f)] : (dir == 2 ? w[iFluidMy(Eq, f)] : w[iFluidMz(Eq, f)])
-            c = abs(un) + cs
-            c > c_fluid && (c_fluid = c)
+        iu_d = iFluidMx(Eq, f) + dir - 1
+        unL = wL[iu_d]; unR = wR[iu_d]
+        rhoL = max(tiny, wL[iFluidRho(Eq, f)])
+        rhoR = max(tiny, wR[iFluidRho(Eq, f)])
+        csL = sqrt(phys.gamma[f] * max(z0, wL[iFluidP(Eq, f)]) / rhoL)
+        csR = sqrt(phys.gamma[f] * max(z0, wR[iFluidP(Eq, f)]) / rhoR)
+        c_f = max(abs(unL) + csL, abs(unR) + csR)
+        c_f > c_max_fluid && (c_max_fluid = c_f)
+
+        idx0 = iFluidRho(Eq, f)
+        idx1 = iFluidP(Eq, f)
+        ie = NV + f
+
+        if Flx === LindeFlux
+            sL = min(z0, unL - csL, unR - csR)
+            sR = max(z0, unL + csL, unR + csR)
+            denom = sR - sL
+            w_l = denom > z0 ? sR / denom : half
+            w_r = o1 - w_l
+            diff = sR * w_r
+            for n in idx0:idx1
+                out[n] = w_r * fR[n] + w_l * fL[n] - diff * (uR[n] - uL[n])
+            end
+            out[ie] = w_r * fR[ie] + w_l * fL[ie] - diff * (uR[ie] - uL[ie])
+        else
+            for n in idx0:idx1
+                out[n] = half * (fL[n] + fR[n] - c_f * (uR[n] - uL[n]))
+            end
+            out[ie] = half * (fL[ie] + fR[ie] - c_f * (uR[ie] - uL[ie]))
         end
     end
-    c_em = max(phys.c_light, c_fluid)
 
-    out = MVector{NFC, FT}(undef)
-    # Use c_fluid for fluid variables, c_em for EM fields
-    i_b = iBx(Eq)
-    @inbounds for n in 1:NFLX
-        c_n = (n >= i_b && n <= NV) ? c_em : c_fluid
-        out[n] = half * (fL[n] + fR[n] - c_n * (uR[n] - uL[n]))
+    c_em = max(phys.c_light, c_max_fluid)
+    @inbounds for n in iBx(Eq):iHypE(Eq)
+        out[n] = half * (fL[n] + fR[n] - c_em * (uR[n] - uL[n]))
     end
     out[NFC] = c_em
     return SVector{NFC, FT}(out)
@@ -349,62 +371,106 @@ end
     base = add_old ? u0 : u
     unew = MVector{NV, FT}(undef)
     is_bad = false
+    rho_floor = phys.rho_min > z0 ? phys.rho_min : tiny
+    p_floor = phys.p_min > z0 ? phys.p_min : tiny
 
     # 1. Explicit hyperbolic update
     @inbounds for n in 1:NV
         unew[n] = base[n] + dt * R[n]
     end
-    # Charge density source for HypE: ∂HypE/∂t + ∇·E = c^2 ρ_q
+    # Charge density source for symmetric GLM HypE: ∂HypE/∂t + c ∇·E = c^3 ρ_q
     rho_q = z0
     @inbounds for f in 1:NF
         rho_q += phys.q_over_m[f] * u[iFluidRho(Eq, f)]
     end
-    unew[iHypE(Eq)] += dt * phys.c_light2 * rho_q
+    unew[iHypE(Eq)] += dt * phys.c_light * phys.c_light2 * rho_q
 
-    # 2. Exact point-implicit update for coupled (M_1..M_NF, E) linear system:
+    # Enforce density floor & compute explicit fluid energies before point-implicit step
+    e_expl = MVector{NF, FT}(undef)
+    @inbounds for f in 1:NF
+        ir = iFluidRho(Eq, f); imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f); ip = iFluidP(Eq, f)
+        if !(unew[ir] > z0)
+            is_bad = true
+            unew[ir] = rho_floor
+        elseif phys.rho_min >= z0 && unew[ir] < phys.rho_min
+            unew[ir] = rho_floor
+        end
+        e_base = phys.inv_gamma_m1[f] * base[ip] +
+            half * (base[imx]^2 + base[imy]^2 + base[imz]^2) / max(tiny, base[ir])
+        e_expl[f] = e_base + dt * R[NV + f]
+    end
+
+    # 2. Exact theta-method point-implicit update for coupled (M_1..M_NF, E) linear system:
     #    dM_f/dt = (q/m)_f * (rho_f E + M_f × (B1 + B0))
     #    dE/dt   = -c^2 * sum_f (q/m)_f M_f
     # Solved analytically via exact block-Schur complement (zero allocation, O(NF))
     b0 = eval_b0(phys, xyz[1], xyz[2], xyz[3])
-    bx = u[iBx(Eq)] + b0[1]; by = u[iBy(Eq)] + b0[2]; bz = u[iBz(Eq)] + b0[3]
-    bdt = phys.beta_point_impl * dt
+    beta_stage = (!stage.is_time_accurate || (stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1)) ? o1 : phys.beta_point_impl
+    bx = unew[iBx(Eq)] + b0[1]; by = unew[iBy(Eq)] + b0[2]; bz = unew[iBz(Eq)] + b0[3]
+    bdt = beta_stage * dt
+
+    ex0 = base[iEx(Eq)]; ey0 = base[iEy(Eq)]; ez0 = base[iEz(Eq)]
+    jx0 = z0; jy0 = z0; jz0 = z0
     rho_v = MVector{NF, FT}(undef)
     rhs_mx = MVector{NF, FT}(undef)
     rhs_my = MVector{NF, FT}(undef)
     rhs_mz = MVector{NF, FT}(undef)
     @inbounds for f in 1:NF
-        rho_v[f] = max(phys.rho_min, unew[iFluidRho(Eq, f)])
-        rhs_mx[f] = unew[iFluidMx(Eq, f)]
-        rhs_my[f] = unew[iFluidMy(Eq, f)]
-        rhs_mz[f] = unew[iFluidMz(Eq, f)]
+        imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f)
+        qm = phys.q_over_m[f]
+        rho_f = unew[iFluidRho(Eq, f)]
+        rho_v[f] = rho_f
+        mx0 = base[imx]; my0 = base[imy]; mz0 = base[imz]
+
+        sx0 = qm * (rho_f * ex0 + my0 * bz - mz0 * by)
+        sy0 = qm * (rho_f * ey0 + mz0 * bx - mx0 * bz)
+        sz0 = qm * (rho_f * ez0 + mx0 * by - my0 * bx)
+        rhs_mx[f] = (unew[imx] - mx0) + dt * sx0
+        rhs_my[f] = (unew[imy] - my0) + dt * sy0
+        rhs_mz[f] = (unew[imz] - mz0) + dt * sz0
+
+        jx0 += qm * mx0; jy0 += qm * my0; jz0 += qm * mz0
     end
 
-    sol_mx, sol_my, sol_mz, (ex_n, ey_n, ez_n) = _solve_lorentz_e_system(
+    dmx, dmy, dmz, (dex, dey, dez) = _solve_lorentz_e_system(
         bx, by, bz, phys.q_over_m, SVector{NF, FT}(rho_v),
         SVector{NF, FT}(rhs_mx), SVector{NF, FT}(rhs_my), SVector{NF, FT}(rhs_mz),
-        unew[iEx(Eq)], unew[iEy(Eq)], unew[iEz(Eq)],
+        (unew[iEx(Eq)] - ex0) - dt * phys.c_light2 * jx0,
+        (unew[iEy(Eq)] - ey0) - dt * phys.c_light2 * jy0,
+        (unew[iEz(Eq)] - ez0) - dt * phys.c_light2 * jz0,
         bdt, phys.c_light2,
     )
 
-    # Write back solved momenta & E, and update pressures from conservative energies + work q/m M·E
+    # Write back solved momenta & E, and update pressures from conservative energies + work q/m M_bar·E_bar
+    ex_n = ex0 + dex
+    ey_n = ey0 + dey
+    ez_n = ez0 + dez
     unew[iEx(Eq)] = ex_n; unew[iEy(Eq)] = ey_n; unew[iEz(Eq)] = ez_n
+
+    om_b = o1 - beta_stage
+    ex_bar = om_b * ex0 + beta_stage * ex_n
+    ey_bar = om_b * ey0 + beta_stage * ey_n
+    ez_bar = om_b * ez0 + beta_stage * ez_n
 
     @inbounds for f in 1:NF
         ir = iFluidRho(Eq, f); imx = iFluidMx(Eq, f); imy = iFluidMy(Eq, f); imz = iFluidMz(Eq, f); ip = iFluidP(Eq, f)
-        rho_n = unew[ir]
-        if !(rho_n > z0)
-            is_bad = true; rho_n = phys.rho_min; unew[ir] = rho_n
-        end
-        mx_n = sol_mx[f]; my_n = sol_my[f]; mz_n = sol_mz[f]
+        mx0 = base[imx]; my0 = base[imy]; mz0 = base[imz]
+        mx_n = mx0 + dmx[f]
+        my_n = my0 + dmy[f]
+        mz_n = mz0 + dmz[f]
         unew[imx] = mx_n; unew[imy] = my_n; unew[imz] = mz_n
 
-        work = phys.q_over_m[f] * (mx_n * ex_n + my_n * ey_n + mz_n * ez_n)
-        e_base = phys.inv_gamma_m1[f] * base[ip] +
-            half * (base[imx]^2 + base[imy]^2 + base[imz]^2) / max(tiny, base[ir])
-        e_new = e_base + dt * (R[NV + f] + work)
-        p_n = phys.gamma_m1[f] * (e_new - half * (mx_n^2 + my_n^2 + mz_n^2) / rho_n)
+        mx_bar = om_b * mx0 + beta_stage * mx_n
+        my_bar = om_b * my0 + beta_stage * my_n
+        mz_bar = om_b * mz0 + beta_stage * mz_n
+        work = phys.q_over_m[f] * (mx_bar * ex_bar + my_bar * ey_bar + mz_bar * ez_bar)
+        e_new = e_expl[f] + dt * work
+        p_n = phys.gamma_m1[f] * (e_new - half * (mx_n * mx_n + my_n * my_n + mz_n * mz_n) / unew[ir])
         if !(p_n > z0)
-            is_bad = true; p_n = phys.p_min
+            is_bad = true
+            p_n = p_floor
+        elseif phys.p_min >= z0 && p_n < phys.p_min
+            p_n = p_floor
         end
         unew[ip] = p_n
     end

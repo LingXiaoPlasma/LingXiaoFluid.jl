@@ -290,7 +290,7 @@ end
         @test a_adv == 0
     end
 
-    @testset "FiveMomentPhysics split B0, body_state & c^2*rho_q HypE source" begin
+    @testset "FiveMomentPhysics split B0, body_state, symmetric GLM & theta-method" begin
         sw_5 = SVector{18, Float64}(
             1.0, 1.0, 0.0, 0.0, 0.1,
             0.04, 1.0, 0.0, 0.0, 0.1,
@@ -306,6 +306,7 @@ end
             q_over_m = (1.0, -25.0),
             c_light = 10.0,
             hyp_decay = 0.0,
+            beta_point_impl = 0.5,
             fixed_state = sw_5,
             body_state = bs_5,
             b0_field = ldip,
@@ -313,7 +314,7 @@ end
         @test has_b0(p_5)
         @test _check_b0_alloc(p_5, 2.0, 1.0, 0.0) == 0
 
-        # Check HypE source is dt * c_light2 * rho_q
+        # Check HypE source is dt * c_light^3 * rho_q (symmetric GLM)
         w_q = SVector{18, Float64}(
             1.2, 0.0, 0.0, 0.0, 0.1,
             0.04, 0.0, 0.0, 0.0, 0.1,
@@ -327,12 +328,74 @@ end
             p_5, u_q, u_q, zero(SVector{20, Float64}), f3_q, f3_q,
             (1.0, 1.0, 1.0), (10.0, 10.0, 0.0), dt_q, StageInfo(1, 1, false, true),
         )
-        expected_hype = dt_q * p_5.c_light2 * (1.0 * 1.2 - 25.0 * 0.04)
+        expected_hype = dt_q * p_5.c_light * p_5.c_light2 * (1.0 * 1.2 - 25.0 * 0.04)
         @test isapprox(u_out[iHypE(FiveMomentEq{2})], expected_hype; rtol = 1.0e-12)
+
+        # Per-fluid Linde HLL flux isolation: fast electron sound speed must not diffuse ion fluxes
+        w_ion_L = SVector{18, Float64}(
+            2.0, 0.5, 0.0, 0.0, 0.4,
+            0.04, 0.5, 0.0, 0.0, 0.01,
+            0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        w_ion_R = SVector{18, Float64}(
+            1.0, -0.2, 0.0, 0.0, 0.1,
+            0.04, 0.5, 0.0, 0.0, 0.01,
+            0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        w_hot_e_L = setindex(w_ion_L, 100.0, iFluidP(FiveMomentEq{2}, 2))
+        w_hot_e_R = setindex(w_ion_R, 100.0, iFluidP(FiveMomentEq{2}, 2))
+        flx_cold_e = face_flux(p_5, LindeFlux(), w_ion_L, w_ion_R, 1, (0.0, 0.0, 0.0))
+        flx_hot_e = face_flux(p_5, LindeFlux(), w_hot_e_L, w_hot_e_R, 1, (0.0, 0.0, 0.0))
+        @test isapprox(flx_cold_e[1:5], flx_hot_e[1:5]; atol = 1.0e-14)
+        @test isapprox(flx_cold_e[19], flx_hot_e[19]; atol = 1.0e-14)
+
+        # Theta-method point-implicit consistency with beta_point_impl = 0.5 (matches SixMomentPhysics)
+        p_5_nob0 = FiveMomentPhysics(
+            FiveMomentEq{2};
+            q_over_m = (1.0, -25.0),
+            c_light = 10.0,
+            hyp_decay = 0.0,
+            beta_point_impl = 0.5,
+        )
+        p_6_nob0 = SixMomentPhysics(
+            SixMomentEq{2};
+            q_over_m = (1.0, -25.0),
+            c_light = 10.0,
+            hyp_decay = 0.0,
+            beta_point_impl = 0.5,
+        )
+        w5_t = SVector{18, Float64}(
+            1.0, 0.8, 0.0, 0.0, 0.2,
+            0.04, 0.2, 0.0, 0.0, 0.2,
+            0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        w6_t = SVector{20, Float64}(
+            1.0, 0.8, 0.0, 0.0, 0.2, 0.2,
+            0.04, 0.2, 0.0, 0.0, 0.2, 0.2,
+            0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        u5_t = prim_to_cons_state(p_5_nob0, w5_t)
+        u6_t = prim_to_cons_state(p_6_nob0, w6_t)
+        fd_5t = face_flux(p_5_nob0, LindeFlux(), w5_t, w5_t, 1, (0.0, 0.0, 0.0))
+        fd_6t = face_flux(p_6_nob0, LindeFlux(), w6_t, w6_t, 1, (0.0, 0.0, 0.0))
+        dt_t = 0.05
+        st_t = StageInfo(2, 2, false, true)
+        u5_out, _ = update_cell(
+            p_5_nob0, u5_t, u5_t, zero(SVector{20, Float64}),
+            (fd_5t, fd_5t, fd_5t), (fd_5t, fd_5t, fd_5t),
+            (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), dt_t, st_t,
+        )
+        u6_out, _ = update_cell(
+            p_6_nob0, u6_t, u6_t, zero(SVector{22, Float64}),
+            (fd_6t, fd_6t, fd_6t), (fd_6t, fd_6t, fd_6t),
+            (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), dt_t, st_t,
+        )
+        @test isapprox(u5_out[iFluidMy(FiveMomentEq{2}, 1)], u6_out[iFluidMy(SixMomentEq{2}, 1)]; rtol = 1.0e-12)
+        @test isapprox(u5_out[iEy(FiveMomentEq{2})], u6_out[iEy(SixMomentEq{2})]; rtol = 1.0e-12)
 
         s_5 = FluidSolver(
             g2, p_5;
-            solver_cfg = SolverConfig(flux = FLUX_RUSANOV, limiter = LIMITER_MC, cfl = 0.35, use_threading = false),
+            solver_cfg = SolverConfig(flux = FLUX_LINDE, limiter = LIMITER_MC, cfl = 0.35, use_threading = false),
             bc_cfg = bc2,
         )
         init_state!(s_5, (x, y, z) -> sw_5)
