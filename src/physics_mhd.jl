@@ -1236,3 +1236,5 @@ Isotropize anisotropic pressure `Ppar` toward `P` with relaxation time `tau_anis
 end
 
 @inline after_step_cell(::AbstractPhysics, u, ::AbstractFloat) = u
+@inline after_step_cell(phys::AbstractPhysics, u, dt::AbstractFloat, ::NTuple{3, AbstractFloat}) =
+    after_step_cell(phys, u, dt)

@@ -14,6 +14,22 @@ end
     return UseB0 && BF !== Nothing && !isbitstype(BF)
 end
 
+@inline function _needs_tabulated_b0(
+        ::LF.MultiIonPhysics{NF, UsePe, NV, UseB0, BF},
+    )::Bool where {NF, UsePe, NV, UseB0, BF}
+    return UseB0 && BF !== Nothing && !isbitstype(BF)
+end
+
+@inline function _needs_tabulated_b0(
+        ::Union{
+            LF.FiveMomentPhysics{NF, NV, UseB0, BF},
+            LF.SixMomentPhysics{NF, NV, UseB0, BF},
+            LF.TenMomentPhysics{NF, NV, UseB0, BF},
+        },
+    )::Bool where {NF, NV, UseB0, BF}
+    return UseB0 && BF !== Nothing && !isbitstype(BF)
+end
+
 @inline function _with_b0_field(
         phys::LF.MhdPhysics{Eq, NV, UseB0, BF, RM, FT}, bf::NewBF,
     ) where {Eq, NV, UseB0, BF, RM, FT, NewBF}
@@ -53,6 +69,104 @@ end
         phys.dipole_moment,
         phys.body_state,
         phys.solar_wind,
+        bf,
+    )
+end
+
+@inline function _with_b0_field(
+        phys::LF.MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT}, bf::NewBF,
+    ) where {NF, UsePe, NV, UseB0, BF, FT, NewBF}
+    return LF.MultiIonPhysics{NF, UsePe, NV, UseB0, NewBF, FT}(
+        phys.gamma,
+        phys.gamma_m1,
+        phys.inv_gamma_m1,
+        phys.gamma_e,
+        phys.gamma_e_m1,
+        phys.inv_gamma_e_m1,
+        phys.mass_ion,
+        phys.charge_ion,
+        phys.q_over_m,
+        phys.use_divb_source,
+        phys.use_point_implicit,
+        phys.beta_point_impl,
+        phys.collision_rate,
+        phys.rho_min,
+        phys.p_min,
+        phys.pe_min,
+        phys.use_b0,
+        phys.dipole_center,
+        phys.dipole_moment,
+        phys.body_state,
+        phys.solar_wind,
+        bf,
+    )
+end
+
+@inline function _with_b0_field(
+        phys::LF.FiveMomentPhysics{NF, NV, UseB0, BF, FT}, bf::NewBF,
+    ) where {NF, NV, UseB0, BF, FT, NewBF}
+    return LF.FiveMomentPhysics{NF, NV, UseB0, NewBF, FT}(
+        phys.gamma,
+        phys.gamma_m1,
+        phys.inv_gamma_m1,
+        phys.q_over_m,
+        phys.c_light,
+        phys.c_light2,
+        phys.hyp_decay,
+        phys.beta_point_impl,
+        phys.rho_min,
+        phys.p_min,
+        phys.fixed_state,
+        phys.body_state,
+        bf,
+    )
+end
+
+@inline function _with_b0_field(
+        phys::LF.SixMomentPhysics{NF, NV, UseB0, BF, FT}, bf::NewBF,
+    ) where {NF, NV, UseB0, BF, FT, NewBF}
+    return LF.SixMomentPhysics{NF, NV, UseB0, NewBF, FT}(
+        phys.gamma,
+        phys.gamma_m1,
+        phys.inv_gamma_m1,
+        phys.q_over_m,
+        phys.mass_per_charge,
+        phys.c_light,
+        phys.c_light2,
+        phys.inv_c_light2,
+        phys.hyp_decay,
+        phys.use_point_implicit,
+        phys.beta_point_impl,
+        phys.use_non_conservative,
+        phys.use_divb_source,
+        phys.use_constant_tau,
+        phys.tau_instability,
+        phys.tau_global,
+        phys.rho_min,
+        phys.p_min,
+        phys.fixed_state,
+        phys.body_state,
+        bf,
+    )
+end
+
+@inline function _with_b0_field(
+        phys::LF.TenMomentPhysics{NF, NV, UseB0, BF, FT}, bf::NewBF,
+    ) where {NF, NV, UseB0, BF, FT, NewBF}
+    return LF.TenMomentPhysics{NF, NV, UseB0, NewBF, FT}(
+        phys.q_over_m,
+        phys.c_light,
+        phys.c_light2,
+        phys.inv_c_light2,
+        phys.hyp_decay,
+        phys.use_point_implicit,
+        phys.beta_point_impl,
+        phys.k0,
+        phys.nu_iso,
+        phys.rho_min,
+        phys.p_min,
+        phys.fixed_state,
+        phys.body_state,
         bf,
     )
 end
@@ -136,7 +250,7 @@ function _populate_tabulated_b0!(
         b0_face_mfs::NTuple{3, AMReX.JlMultiFabAllocated},
         grid::LF.FluidGrid,
         lev::Int,
-        phys::LF.MhdPhysics,
+        phys::LF.AbstractPhysics,
     )
     plo = AMReX.prob_lo(grid, lev)
     dx = AMReX.cell_size(grid, lev)

@@ -215,3 +215,237 @@ end
     tots = compute_totals(solver)
     @test isfinite(tots.mass) && isfinite(tots.total_energy)
 end
+
+@testset "Multi-Fluid Split LineDipole2D B0 & Separate body_state" begin
+    if !AMReX.amrex_initialized()
+        AMReX.amrex_init(false)
+    end
+
+    ldip = MagnetostaticsCore.LineDipole2D(SVector(0.0, -20.0); r_min = 0.5, k = 1.0)
+    g2 = FluidGrid(
+        GridConfig(
+            n_cells = (12, 12, 1),
+            prob_lo = (-6.0, -6.0, -0.5),
+            prob_hi = (6.0, 6.0, 0.5),
+            is_periodic = (false, false, true),
+            max_grid_size = 12,
+            use_body = true,
+            body_radius = 1.5,
+        )
+    )
+    bc2 = BCConfig(
+        xlo = BC_INFLOW, xhi = BC_FLOAT,
+        ylo = BC_FLOAT, yhi = BC_FLOAT,
+        zlo = BC_PERIODIC, zhi = BC_PERIODIC,
+    )
+
+    @testset "MultiIonPhysics with LineDipole2D & trace-species CFL" begin
+        sw_mi = SVector{14, Float64}(
+            1.0, 1.0, 0.0, 0.0, 0.1,
+            1.0e-4, 1.0, 0.0, 0.0, 1.0e-4,
+            0.0, -1.0, 0.0, 0.1,
+        )
+        bs_mi = SVector{14, Float64}(
+            0.5, 0.0, 0.0, 0.0, 0.1,
+            0.5, 0.0, 0.0, 0.0, 0.1,
+            0.0, 0.0, 0.0, 0.1,
+        )
+        p_mi = MultiIonPhysics(
+            MultiIonPeEq;
+            mass_ion = (1.0, 16.0),
+            charge_ion = (1.0, 1.0),
+            b0_field = ldip,
+            body_state = bs_mi,
+            solar_wind = sw_mi,
+        )
+        @test has_b0(p_mi)
+        @test _check_b0_alloc(p_mi, 2.0, 1.0, 0.0) == 0
+        @test collect(eval_b0(p_mi, 2.0, 1.0, 0.0)) ≈ collect(ldip(2.0, 1.0, 0.0)) atol = 1.0e-14
+
+        # Verify J = curl(B1) is zero when B1 is uniform (no spurious curl_h(B0) force)
+        w0 = SVector{14, Float64}(
+            1.0, 0.0, 0.0, 0.0, 0.1,
+            0.2, 0.0, 0.0, 0.0, 0.1,
+            0.0, 0.0, 0.0, 0.1,
+        )
+        u0 = prim_to_cons_state(p_mi, w0)
+        b0_a = eval_b0(p_mi, 2.0, 1.0, 0.0)
+        fd_a = face_flux(p_mi, RusanovFlux(), w0, w0, 1, b0_a)
+        b0_b = eval_b0(p_mi, 3.0, 1.0, 0.0)
+        fd_b = face_flux(p_mi, RusanovFlux(), w0, w0, 1, b0_b)
+        @test fd_a[nflux(MultiIonPeEq) + 4] == 0.0
+        @test fd_b[nflux(MultiIonPeEq) + 5] == 0.0
+
+        # Verify trace O+ does not collapse CFL dt (va2 uses total rho_tot)
+        s_mi = FluidSolver(
+            g2, p_mi;
+            solver_cfg = SolverConfig(flux = FLUX_RUSANOV, limiter = LIMITER_MC3, cfl = 0.4, use_threading = false),
+            bc_cfg = bc2,
+        )
+        init_state!(s_mi, (x, y, z) -> sw_mi)
+        dt_mi = @inferred compute_dt(s_mi)
+        @test dt_mi > 3.0e-3
+        a_dt, a_adv = _check_m3a_solver_alloc(s_mi, dt_mi)
+        @test a_dt == 0
+        @test a_adv == 0
+    end
+
+    @testset "FiveMomentPhysics split B0, body_state & c^2*rho_q HypE source" begin
+        sw_5 = SVector{18, Float64}(
+            1.0, 1.0, 0.0, 0.0, 0.1,
+            0.04, 1.0, 0.0, 0.0, 0.1,
+            0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0,
+        )
+        bs_5 = SVector{18, Float64}(
+            0.35, 0.0, 0.0, 0.0, 0.05,
+            0.014, 0.0, 0.0, 0.0, 0.05,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        p_5 = FiveMomentPhysics(
+            FiveMomentEq{2};
+            q_over_m = (1.0, -25.0),
+            c_light = 10.0,
+            hyp_decay = 0.0,
+            fixed_state = sw_5,
+            body_state = bs_5,
+            b0_field = ldip,
+        )
+        @test has_b0(p_5)
+        @test _check_b0_alloc(p_5, 2.0, 1.0, 0.0) == 0
+
+        # Check HypE source is dt * c_light2 * rho_q
+        w_q = SVector{18, Float64}(
+            1.2, 0.0, 0.0, 0.0, 0.1,
+            0.04, 0.0, 0.0, 0.0, 0.1,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        u_q = prim_to_cons_state(p_5, w_q)
+        fd_q = face_flux(p_5, RusanovFlux(), w_q, w_q, 1, (0.0, 0.0, 0.0))
+        f3_q = (fd_q, fd_q, fd_q)
+        dt_q = 0.01
+        u_out, _ = update_cell(
+            p_5, u_q, u_q, zero(SVector{20, Float64}), f3_q, f3_q,
+            (1.0, 1.0, 1.0), (10.0, 10.0, 0.0), dt_q, StageInfo(1, 1, false, true),
+        )
+        expected_hype = dt_q * p_5.c_light2 * (1.0 * 1.2 - 25.0 * 0.04)
+        @test isapprox(u_out[iHypE(FiveMomentEq{2})], expected_hype; rtol = 1.0e-12)
+
+        s_5 = FluidSolver(
+            g2, p_5;
+            solver_cfg = SolverConfig(flux = FLUX_RUSANOV, limiter = LIMITER_MC, cfl = 0.35, use_threading = false),
+            bc_cfg = bc2,
+        )
+        init_state!(s_5, (x, y, z) -> sw_5)
+        dt_5 = @inferred compute_dt(s_5)
+        a_dt, a_adv = _check_m3a_solver_alloc(s_5, dt_5)
+        @test a_dt == 0
+        @test a_adv == 0
+
+        # Verify body cell got bs_5 while xlo ghost got sw_5
+        u_center = sample_point(s_5, (0.0, 0.0, 0.0))
+        @test isapprox(u_center[iFluidRho(FiveMomentEq{2}, 1)], 0.35; atol = 1.0e-12)
+        @test isapprox(u_center[iFluidMx(FiveMomentEq{2}, 1)], 0.0; atol = 1.0e-12)
+    end
+
+    @testset "SixMomentPhysics split B0, body_state, after_step_cell & correct_electron_fluid!" begin
+        sw_6 = SVector{20, Float64}(
+            1.0, 1.0, 0.0, 0.0, 0.1, 0.1,
+            0.04, 1.0, 0.0, 0.0, 0.1, 0.1,
+            0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0,
+        )
+        bs_6 = SVector{20, Float64}(
+            0.35, 0.0, 0.0, 0.0, 0.05, 0.05,
+            0.014, 0.0, 0.0, 0.0, 0.05, 0.05,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        p_6 = SixMomentPhysics(
+            SixMomentEq{2};
+            q_over_m = (1.0, -25.0),
+            c_light = 10.0,
+            use_constant_tau = false,
+            tau_instability = 0.0,
+            fixed_state = sw_6,
+            body_state = bs_6,
+            b0_field = ldip,
+        )
+        @test has_b0(p_6)
+
+        # Firehose test with B1=0 and nonzero B0: physical gyrofrequency relaxation triggers when |B0| > 0
+        w_fh = SVector{20, Float64}(
+            1.0, 0.0, 0.0, 0.0, 2.0, 1.0,
+            0.04, 0.0, 0.0, 0.0, 0.1, 0.1,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        u_fh = prim_to_cons_state(p_6, w_fh)
+        u_nob0 = after_step_cell(p_6, u_fh, 0.01, (0.0, 0.0, 0.0))
+        u_withb0 = after_step_cell(p_6, u_fh, 0.01, (0.0, 1.2, 0.0))
+        @test u_withb0[iFluidPpar(SixMomentEq{2}, 1)] < u_nob0[iFluidPpar(SixMomentEq{2}, 1)]
+
+        s_6 = FluidSolver(
+            g2, p_6;
+            solver_cfg = SolverConfig(flux = FLUX_LINDE, limiter = LIMITER_MC, cfl = 0.35, use_threading = false),
+            bc_cfg = bc2,
+        )
+        init_state!(s_6, (x, y, z) -> sw_6)
+        correct_electron_fluid!(s_6; correct_efield = true)
+        # Evaluate at cell center (3.5, 0.5, 0.0) so trilinear sampling is exact
+        val_ext = sample_point(s_6, (3.5, 0.5, 0.0))
+        b0_ext = eval_b0(p_6, 3.5, 0.5, 0.0)
+        by_tot_ext = val_ext[iBy(SixMomentEq{2})] + b0_ext[2]
+        @test isapprox(val_ext[iEz(SixMomentEq{2})], -1.0 * by_tot_ext; rtol = 1.0e-10)
+
+        dt_6 = @inferred compute_dt(s_6)
+        a_dt, a_adv = _check_m3a_solver_alloc(s_6, dt_6)
+        @test a_dt == 0
+        @test a_adv == 0
+    end
+
+    @testset "TenMomentPhysics split B0, body_state & Rodrigues rotation" begin
+        sw_10 = SVector{28, Float64}(
+            1.0, 1.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.1, 0.0, 0.1,
+            0.04, 1.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.1, 0.0, 0.1,
+            0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0,
+        )
+        bs_10 = SVector{28, Float64}(
+            0.35, 0.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.05, 0.0, 0.05,
+            0.014, 0.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.05, 0.0, 0.05,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        p_10 = TenMomentPhysics(
+            TenMomentEq{2};
+            q_over_m = (1.0, -25.0),
+            c_light = 10.0,
+            k0 = (1.0, 5.0),
+            fixed_state = sw_10,
+            body_state = bs_10,
+            b0_field = ldip,
+        )
+        @test has_b0(p_10)
+
+        # With B1=0 and nonzero B0 along y, anisotropic Pxx != Pzz should rotate via Rodrigues
+        w_rot = SVector{28, Float64}(
+            1.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.1, 0.0, 0.05,
+            0.04, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.1, 0.0, 0.1,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        u_rot = prim_to_cons_state(p_10, w_rot)
+        fd_rot = face_flux(p_10, LindeFlux(), w_rot, w_rot, 1, (0.0, 0.0, 0.0))
+        f3_rot = (fd_rot, fd_rot, fd_rot)
+        u_after, _ = update_cell(
+            p_10, u_rot, u_rot, zero(SVector{28, Float64}), f3_rot, f3_rot,
+            (1.0, 1.0, 1.0), (2.0, 0.0, 0.0), 0.05, StageInfo(1, 1, false, true),
+        )
+        @test abs(u_after[iFluidPxz(TenMomentEq{2}, 1)]) > 1.0e-4
+
+        s_10 = FluidSolver(
+            g2, p_10;
+            solver_cfg = SolverConfig(flux = FLUX_LINDE, limiter = LIMITER_MC, cfl = 0.35, use_threading = false),
+            bc_cfg = bc2,
+        )
+        init_state!(s_10, (x, y, z) -> sw_10)
+        dt_10 = @inferred compute_dt(s_10)
+        a_dt, a_adv = _check_m3a_solver_alloc(s_10, dt_10)
+        @test a_dt == 0
+        @test a_adv == 0
+    end
+end

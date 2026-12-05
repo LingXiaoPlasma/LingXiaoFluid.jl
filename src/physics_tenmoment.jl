@@ -16,7 +16,11 @@ pressure tensor `P = (Pxx, Pxy, Pxz, Pyy, Pyz, Pzz)` per fluid coupled to Maxwel
 - Gkeyll local `k0` Hammett-Perkins relaxation closure `∂_m q_ijm = |k0| v_th (P_ij - p δ_ij)`
   plus optional collisional isotropization `nu_iso` solved analytically via exact exponential decay
 """
-struct TenMomentPhysics{NF, NV, FT <: AbstractFloat} <: AbstractPhysics{TenMomentEq{NF}}
+struct TenMomentPhysics{
+        NF, NV, UseB0,
+        BF <: Union{Nothing, AbstractMagneticField},
+        FT <: AbstractFloat,
+    } <: AbstractPhysics{TenMomentEq{NF}}
     q_over_m::SVector{NF, FT}
     c_light::FT
     c_light2::FT
@@ -29,6 +33,8 @@ struct TenMomentPhysics{NF, NV, FT <: AbstractFloat} <: AbstractPhysics{TenMomen
     rho_min::FT
     p_min::FT
     fixed_state::SVector{NV, FT}
+    body_state::SVector{NV, FT}
+    b0_field::BF
 end
 
 function TenMomentPhysics(
@@ -43,7 +49,9 @@ function TenMomentPhysics(
         rho_min::Float64 = 1.0e-10,
         p_min::Float64 = 1.0e-10,
         fixed_state = nothing,
-    ) where {NF}
+        body_state = nothing,
+        b0_field::BF = nothing,
+    ) where {NF, BF <: Union{Nothing, AbstractMagneticField}}
     nv = nvar(TenMomentEq{NF})
     qm = _to_fluid_svec(Float64, q_over_m, Val(NF))
     k0_vec = _to_fluid_svec(Float64, k0, Val(NF))
@@ -51,22 +59,24 @@ function TenMomentPhysics(
     fstate = fixed_state === nothing ?
         _default_tenmom_prim(TenMomentEq{NF}) :
         SVector{nv, Float64}(fixed_state)
+    bstate = body_state === nothing ? fstate : SVector{nv, Float64}(body_state)
+    use_b0 = b0_field !== nothing
     c2 = c_light * c_light
-    return TenMomentPhysics{NF, nv, Float64}(
+    return TenMomentPhysics{NF, nv, use_b0, BF, Float64}(
         qm, c_light, c2, 1.0 / c2,
         hyp_decay, use_point_implicit, beta_point_impl,
-        k0_vec, nu_vec, rho_min, p_min, fstate,
+        k0_vec, nu_vec, rho_min, p_min, fstate, bstate, b0_field,
     )
 end
 
 @inline _to_precision(
-    ::Type{FT}, phys::TenMomentPhysics{NF, NV, FT},
-) where {NF, NV, FT <: AbstractFloat} = phys
+    ::Type{FT}, phys::TenMomentPhysics{NF, NV, UseB0, BF, FT},
+) where {NF, NV, UseB0, BF, FT <: AbstractFloat} = phys
 
 @inline function _to_precision(
-        ::Type{FT}, phys::TenMomentPhysics{NF, NV},
-    ) where {NF, NV, FT <: AbstractFloat}
-    return TenMomentPhysics{NF, NV, FT}(
+        ::Type{FT}, phys::TenMomentPhysics{NF, NV, UseB0, BF},
+    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
+    return TenMomentPhysics{NF, NV, UseB0, BF, FT}(
         SVector{NF, FT}(phys.q_over_m),
         FT(phys.c_light),
         FT(phys.c_light2),
@@ -79,6 +89,8 @@ end
         FT(phys.rho_min),
         FT(phys.p_min),
         SVector{NV, FT}(phys.fixed_state),
+        SVector{NV, FT}(phys.body_state),
+        phys.b0_field,
     )
 end
 
@@ -98,7 +110,7 @@ end
 
 @inline nface_comp(::TenMomentPhysics{NF}) where {NF} = nflux(TenMomentEq{NF}) + 1
 @inline icmax(::TenMomentPhysics{NF}) where {NF} = nflux(TenMomentEq{NF}) + 1
-@inline has_b0(::TenMomentPhysics)::Bool = false
+@inline has_b0(::TenMomentPhysics{NF, NV, UseB0}) where {NF, NV, UseB0} = UseB0
 @inline function has_after_step(phys::TenMomentPhysics{NF})::Bool where {NF}
     @inbounds for f in 1:NF
         (abs(phys.k0[f]) > 0.0 || phys.nu_iso[f] > 0.0) && return true
@@ -106,8 +118,15 @@ end
     return false
 end
 @inline eval_b0(
-    ::TenMomentPhysics{NF, NV, FT}, ::FT, ::FT, ::FT,
-) where {NF, NV, FT <: AbstractFloat} = (zero(FT), zero(FT), zero(FT))
+    ::TenMomentPhysics{NF, NV, false, BF, FT}, ::FT, ::FT, ::FT,
+) where {NF, NV, BF, FT <: AbstractFloat} = (zero(FT), zero(FT), zero(FT))
+
+@inline function eval_b0(
+        phys::TenMomentPhysics{NF, NV, true, BF, FT}, x::FT, y::FT, z::FT,
+    )::NTuple{3, FT} where {NF, NV, BF <: AbstractMagneticField, FT <: AbstractFloat}
+    b = phys.b0_field(x, y, z)
+    return (FT(b[1]), FT(b[2]), FT(b[3]))
+end
 
 # ==============================================================================
 # Pressure Tensor SPD Realizability & Exact 3D Rodrigues Rotation
@@ -237,8 +256,8 @@ end
 # ==============================================================================
 
 @inline function cons_to_prim(
-        ::TenMomentPhysics{NF, NV, FT}, u::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
+        ::TenMomentPhysics{NF, NV, UseB0, BF, FT}, u::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = TenMomentEq{NF}
     tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
     o1 = one(FT)
@@ -253,8 +272,8 @@ end
 end
 
 @inline function prim_to_cons_state(
-        ::TenMomentPhysics{NF, NV, FT}, w::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
+        ::TenMomentPhysics{NF, NV, UseB0, BF, FT}, w::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = TenMomentEq{NF}
     u = MVector{NV, FT}(w)
     @inbounds for f in 1:NF
@@ -267,7 +286,7 @@ end
 end
 
 @inline _fixed_boundary_cons(phys::TenMomentPhysics) = prim_to_cons_state(phys, phys.fixed_state)
-@inline _body_cons_state(phys::TenMomentPhysics) = _fixed_boundary_cons(phys)
+@inline _body_cons_state(phys::TenMomentPhysics) = prim_to_cons_state(phys, phys.body_state)
 
 @inline function _reflect_sign(::Type{TenMomentEq{NF}}, dir::Int, n::Int)::Float64 where {NF}
     Eq = TenMomentEq{NF}
@@ -299,9 +318,9 @@ end
 Compute the exact conservative 10-moment physical flux `F` and conservative state `U`.
 """
 @inline function physical_flux(
-        phys::TenMomentPhysics{NF, NV, FT}, w::SVector{NV, FT},
+        phys::TenMomentPhysics{NF, NV, UseB0, BF, FT}, w::SVector{NV, FT},
         dir::Int, ::NTuple{3, FT} = (zero(FT), zero(FT), zero(FT)),
-    ) where {NF, NV, FT <: AbstractFloat}
+    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = TenMomentEq{NF}
     z0 = zero(FT)
     o1 = one(FT)
@@ -390,10 +409,10 @@ end
 end
 
 @inline function face_flux(
-        phys::TenMomentPhysics{NF, NV, FT}, ::Flx,
+        phys::TenMomentPhysics{NF, NV, UseB0, BF, FT}, ::Flx,
         wL::SVector{NV, FT}, wR::SVector{NV, FT},
         dir::Int, b0::NTuple{3, FT},
-    ) where {NF, NV, FT <: AbstractFloat, Flx <: AbstractFluxScheme}
+    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat, Flx <: AbstractFluxScheme}
     Eq = TenMomentEq{NF}
     NFC = NV + 1
     z0 = zero(FT)
@@ -447,12 +466,12 @@ end
 # ==============================================================================
 
 @inline function update_cell(
-        phys::TenMomentPhysics{NF, NV, FT},
+        phys::TenMomentPhysics{NF, NV, UseB0, BF, FT},
         u0::SVector{NV, FT}, u::SVector{NV, FT}, R::SVector{NV, FT},
         ::NTuple{3, SVector{NFC, FT}}, ::NTuple{3, SVector{NFC, FT}},
-        ::NTuple{3, FT}, ::NTuple{3, FT},
+        ::NTuple{3, FT}, xyz::NTuple{3, FT},
         dt::FT, stage::StageInfo,
-    )::Tuple{SVector{NV, FT}, Bool} where {NF, NV, FT <: AbstractFloat, NFC}
+    )::Tuple{SVector{NV, FT}, Bool} where {NF, NV, UseB0, BF, FT <: AbstractFloat, NFC}
     Eq = TenMomentEq{NF}
     z0 = zero(FT)
     o1 = one(FT)
@@ -519,9 +538,10 @@ end
     if phys.use_point_implicit
         beta_stage = (!stage.is_time_accurate || (stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1)) ? o1 : phys.beta_point_impl
         om_b = o1 - beta_stage
-        bx = om_b * base[iBx(Eq)] + beta_stage * unew[iBx(Eq)]
-        by = om_b * base[iBy(Eq)] + beta_stage * unew[iBy(Eq)]
-        bz = om_b * base[iBz(Eq)] + beta_stage * unew[iBz(Eq)]
+        b0 = eval_b0(phys, xyz[1], xyz[2], xyz[3])
+        bx = om_b * base[iBx(Eq)] + beta_stage * unew[iBx(Eq)] + b0[1]
+        by = om_b * base[iBy(Eq)] + beta_stage * unew[iBy(Eq)] + b0[2]
+        bz = om_b * base[iBz(Eq)] + beta_stage * unew[iBz(Eq)] + b0[3]
         bdt = beta_stage * dt
 
         ex0 = base[iEx(Eq)]; ey0 = base[iEy(Eq)]; ez0 = base[iEz(Eq)]
@@ -696,8 +716,8 @@ Exact exponential integration of Gkeyll's local `k0` Hammett-Perkins pressure-te
 relaxation closure (Wang et al. 2015) and optional collisional isotropization.
 """
 @inline function after_step_cell(
-        phys::TenMomentPhysics{NF, NV, FT}, u::SVector{NV, FT}, dt::FT,
-    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
+        phys::TenMomentPhysics{NF, NV, UseB0, BF, FT}, u::SVector{NV, FT}, dt::FT,
+    )::SVector{NV, FT} where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = TenMomentEq{NF}
     z0 = zero(FT)
     dt > z0 || return u
@@ -733,11 +753,11 @@ relaxation closure (Wang et al. 2015) and optional collisional isotropization.
 end
 
 @inline function _cell_wave_rate(
-        phys::TenMomentPhysics{NF, NV, FT}, uc::SVector{NV, FT},
+        phys::TenMomentPhysics{NF, NV, UseB0, BF, FT}, uc::SVector{NV, FT},
         ::NTuple{3, FT}, ::NTuple{3, FT},
         inv_dx::NTuple{3, FT}, active::NTuple{3, Bool},
         ::Int, ::Int, ::Int,
-    )::FT where {NF, NV, FT <: AbstractFloat}
+    )::FT where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = TenMomentEq{NF}
     w = cons_to_prim(phys, uc)
     rate = zero(FT)

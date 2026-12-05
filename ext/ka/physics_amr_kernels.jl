@@ -200,13 +200,19 @@ end
 
 @kernel function _correct_electron_fluid_kernel!(
         u_entries,
+        @Const(cs_entries),
+        @Const(b0_entries),
         @Const(max_nz::Int),
+        @Const(plo::NTuple{3, FT}),
+        @Const(dx::NTuple{3, FT}),
         @Const(inv_dx::NTuple{3, FT}),
         @Const(active::NTuple{3, Bool}),
+        phys,
         @Const(q_over_m::NTuple{NF, FT}),
         @Const(rho_floor::FT),
         @Const(qm_e::FT),
         @Const(correct_efield::Bool),
+        @Const(has_body::Bool),
         @Const(electron_fluid::Int),
         ::Val{Eq},
         ::Val{NF},
@@ -220,6 +226,13 @@ end
         i = Int(ue.valid_lo[1]) + tx - 1
         j = Int(ue.valid_lo[2]) + ty - 1
         k = Int(ue.valid_lo[3]) + tz - 1
+
+        if has_body
+            cs_arr = @inbounds cs_entries[fab_idx].arr
+            if Bit.is_body(@inbounds cs_arr[i, j, k, 1])
+                return nothing
+            end
+        end
 
         arr = ue.arr
         half = FT(0.5)
@@ -258,9 +271,18 @@ end
             arr[i, j, k, LF.iFluidMy(Eq, electron_fluid)] = rho_e * ue_y
             arr[i, j, k, LF.iFluidMz(Eq, electron_fluid)] = rho_e * ue_z
             if correct_efield
-                bx = arr[i, j, k, LF.iBx(Eq)]
-                by = arr[i, j, k, LF.iBy(Eq)]
-                bz = arr[i, j, k, LF.iBz(Eq)]
+                b0 = if b0_entries !== nothing
+                    b0_arr = b0_entries[fab_idx].arr
+                    (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])
+                elseif LF.has_b0(phys)
+                    xc, yc, zc = LF.cell_center(plo, dx, i, j, k)
+                    LF.eval_b0(phys, xc, yc, zc)
+                else
+                    (z0, z0, z0)
+                end
+                bx = arr[i, j, k, LF.iBx(Eq)] + b0[1]
+                by = arr[i, j, k, LF.iBy(Eq)] + b0[2]
+                bz = arr[i, j, k, LF.iBz(Eq)] + b0[3]
                 arr[i, j, k, LF.iEx(Eq)] = -(ue_y * bz - ue_z * by)
                 arr[i, j, k, LF.iEy(Eq)] = -(ue_z * bx - ue_x * bz)
                 arr[i, j, k, LF.iEz(Eq)] = -(ue_x * by - ue_y * bx)
@@ -279,9 +301,16 @@ function LF._gpu_correct_electron_fluid!(
     q_over_m = NTuple{nf, _AMREX_FT}(ntuple(f -> _AMREX_FT(phys.q_over_m[f]), Val(nf)))
     rho_floor = _AMREX_FT(phys.rho_min > 0.0 ? phys.rho_min : (_AMREX_FT === Float64 ? 1.0e-30 : 1.0e-20))
     active = solver.grid.active_dirs
+    tab_b0 = _needs_tabulated_b0(phys)
+    has_body = solver.grid.config.use_body
     for lev in 0:(LF.n_levels(solver.grid) - 1)
+        l = lev + 1
+        plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
+        dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
         inv_dx = _AMREX_FT.(AMReX.inv_cell_size(solver.grid, lev))
-        u_desc = cache.u_new[lev + 1]
+        u_desc = cache.u_new[l]
+        cs_desc = cache.cs[l]
+        b0_entries = tab_b0 ? cache.b0_cell_descs[l].entries : nothing
         n_fabs = u_desc.n_fabs
         n_fabs == 0 && continue
         mx, my, mz = Int.(u_desc.max_valid_dims)
@@ -289,8 +318,9 @@ function LF._gpu_correct_electron_fluid!(
         mzf = mz * n_fabs
         wg = _choose_wg(mx, my, mzf; max_threads = 256)
         _correct_electron_fluid_kernel!(cache.backend)(
-            u_desc.entries, mz, inv_dx, active, q_over_m, rho_floor, qm_e,
-            correct_efield, electron_fluid, Val(Eq), Val(nf);
+            u_desc.entries, cs_desc.entries, b0_entries, mz, plo, dx, inv_dx, active,
+            cache.phys_dev, q_over_m, rho_floor, qm_e,
+            correct_efield, has_body, electron_fluid, Val(Eq), Val(nf);
             ndrange = (mx, my, mzf), workgroupsize = wg,
         )
     end

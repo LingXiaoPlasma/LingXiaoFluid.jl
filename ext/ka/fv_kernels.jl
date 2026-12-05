@@ -280,7 +280,10 @@ end
 @kernel function _after_step_kernel!(
         u_entries,
         @Const(cs_entries),
+        @Const(b0_entries),
         @Const(max_nz::Int),
+        @Const(plo::NTuple{3, FT}),
+        @Const(dx::NTuple{3, FT}),
         @Const(dt::FT),
         phys,
         ::Val{NV},
@@ -302,7 +305,17 @@ end
         if Bit.is_true_leaf(@inbounds cs_arr[i, j, k, 1])
             u_arr = ue.arr
             uc = @inbounds LF._load_svec(u_arr, i, j, k, Val(NV))
-            un = LF.after_step_cell(phys, uc, dt)
+            un = if b0_entries !== nothing
+                b0_arr = @inbounds b0_entries[fab_idx].arr
+                b0 = @inbounds (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])
+                LF.after_step_cell(phys, uc, dt, b0)
+            elseif LF.has_b0(phys)
+                xc, yc, zc = LF.cell_center(plo, dx, i, j, k)
+                b0 = LF.eval_b0(phys, xc, yc, zc)
+                LF.after_step_cell(phys, uc, dt, b0)
+            else
+                LF.after_step_cell(phys, uc, dt)
+            end
             @inbounds for n in 1:NV
                 u_arr[i, j, k, n] = un[n]
             end
@@ -321,10 +334,14 @@ function LF._gpu_after_step_level!(
     n_fabs == 0 && return nothing
     mx, my, mz = Int.(u_desc.max_valid_dims)
     (mx == 0 || my == 0 || mz == 0) && return nothing
+    tab_b0 = _needs_tabulated_b0(solver.phys)
+    b0_entries = tab_b0 ? cache.b0_cell_descs[l].entries : nothing
+    plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
+    dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
     mzf = mz * n_fabs
     wg = _choose_wg(mx, my, mzf; max_threads = 128)
     _after_step_kernel!(cache.backend)(
-        u_desc.entries, cs_desc.entries, mz, _AMREX_FT(dt), cache.phys_dev, Val(NV);
+        u_desc.entries, cs_desc.entries, b0_entries, mz, plo, dx, _AMREX_FT(dt), cache.phys_dev, Val(NV);
         ndrange = (mx, my, mzf), workgroupsize = wg,
     )
     return nothing

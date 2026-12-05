@@ -8,7 +8,11 @@ Multi-ion MHD physics with `NF` separate ion fluids (each with `Rho, Mx, My, Mz,
 shared magnetic field `(Bx, By, Bz)`, optional electron pressure `Pe`, and point-implicit
 Lorentz + ion-ion friction coupling.
 """
-struct MultiIonPhysics{NF, UsePe, NV, FT <: AbstractFloat} <: AbstractPhysics{MultiIonEq{NF, UsePe}}
+struct MultiIonPhysics{
+        NF, UsePe, NV, UseB0,
+        BF <: Union{Nothing, AbstractMagneticField},
+        FT <: AbstractFloat,
+    } <: AbstractPhysics{MultiIonEq{NF, UsePe}}
     gamma::SVector{NF, FT}
     gamma_m1::SVector{NF, FT}
     inv_gamma_m1::SVector{NF, FT}
@@ -30,6 +34,7 @@ struct MultiIonPhysics{NF, UsePe, NV, FT <: AbstractFloat} <: AbstractPhysics{Mu
     dipole_moment::NTuple{3, FT}
     body_state::SVector{NV, FT}
     solar_wind::SVector{NV, FT}
+    b0_field::BF
 end
 
 function MultiIonPhysics(
@@ -50,7 +55,8 @@ function MultiIonPhysics(
         dipole_moment::NTuple{3, Float64} = (0.0, 0.0, 0.0),
         body_state = nothing,
         solar_wind = nothing,
-    ) where {NF, UsePe}
+        b0_field::BF = nothing,
+    ) where {NF, UsePe, BF <: Union{Nothing, AbstractMagneticField}}
     Eq = MultiIonEq{NF, UsePe}
     nv = nvar(Eq)
     g_vec = gamma isa Real ? SVector{NF, Float64}(ntuple(_ -> Float64(gamma), NF)) : SVector{NF, Float64}(gamma)
@@ -63,24 +69,25 @@ function MultiIonPhysics(
     def = _default_multiion_prim(Eq)
     bs = body_state === nothing ? def : SVector{nv, Float64}(body_state)
     sw = solar_wind === nothing ? def : SVector{nv, Float64}(solar_wind)
-    return MultiIonPhysics{NF, UsePe, nv, Float64}(
+    effective_use_b0 = use_b0 || (b0_field !== nothing)
+    return MultiIonPhysics{NF, UsePe, nv, effective_use_b0, BF, Float64}(
         g_vec, gm1, igm1,
         gamma_e, gamma_e - 1.0, 1.0 / (gamma_e - 1.0),
         m_vec, q_vec, qm_vec,
         use_divb_source, use_point_implicit, beta_point_impl,
         collision_rate, rho_min, p_min, pe_min,
-        use_b0, dipole_center, dipole_moment, bs, sw,
+        effective_use_b0, dipole_center, dipole_moment, bs, sw, b0_field,
     )
 end
 
 @inline _to_precision(
-    ::Type{FT}, phys::MultiIonPhysics{NF, UsePe, NV, FT},
-) where {NF, UsePe, NV, FT <: AbstractFloat} = phys
+    ::Type{FT}, phys::MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT},
+) where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat} = phys
 
 @inline function _to_precision(
-        ::Type{FT}, phys::MultiIonPhysics{NF, UsePe, NV},
-    ) where {NF, UsePe, NV, FT <: AbstractFloat}
-    return MultiIonPhysics{NF, UsePe, NV, FT}(
+        ::Type{FT}, phys::MultiIonPhysics{NF, UsePe, NV, UseB0, BF},
+    ) where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat}
+    return MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT}(
         SVector{NF, FT}(phys.gamma),
         SVector{NF, FT}(phys.gamma_m1),
         SVector{NF, FT}(phys.inv_gamma_m1),
@@ -102,6 +109,7 @@ end
         (FT(phys.dipole_moment[1]), FT(phys.dipole_moment[2]), FT(phys.dipole_moment[3])),
         SVector{NV, FT}(phys.body_state),
         SVector{NV, FT}(phys.solar_wind),
+        phys.b0_field,
     )
 end
 
@@ -121,14 +129,17 @@ end
 # Face layout: 1..nflux, +1: cmax, +2: Bn, +3: Un+, +4..6: B_face (for JxB)[, +7: Pe_face when UsePe]
 @inline nface_comp(::MultiIonPhysics{NF, UsePe}) where {NF, UsePe} = nflux(MultiIonEq{NF, UsePe}) + (UsePe ? 7 : 6)
 @inline icmax(::MultiIonPhysics{NF, UsePe}) where {NF, UsePe} = nflux(MultiIonEq{NF, UsePe}) + 1
-@inline has_b0(phys::MultiIonPhysics)::Bool = phys.use_b0
+@inline has_b0(::MultiIonPhysics{NF, UsePe, NV, UseB0}) where {NF, UsePe, NV, UseB0} = UseB0
 @inline has_after_step(::MultiIonPhysics)::Bool = false
 
+@inline eval_b0(
+    ::MultiIonPhysics{NF, UsePe, NV, false, BF, FT}, ::FT, ::FT, ::FT,
+) where {NF, UsePe, NV, BF, FT <: AbstractFloat} = (zero(FT), zero(FT), zero(FT))
+
 @inline function eval_b0(
-        phys::MultiIonPhysics{NF, UsePe, NV, FT}, x::FT, y::FT, z::FT,
+        phys::MultiIonPhysics{NF, UsePe, NV, true, Nothing, FT}, x::FT, y::FT, z::FT,
     )::NTuple{3, FT} where {NF, UsePe, NV, FT <: AbstractFloat}
     z0 = zero(FT)
-    phys.use_b0 || return (z0, z0, z0)
     rx = x - phys.dipole_center[1]; ry = y - phys.dipole_center[2]; rz = z - phys.dipole_center[3]
     r2 = rx * rx + ry * ry + rz * rz
     r2_min = FT === Float64 ? 1.0e-12 : FT(1.0e-8)
@@ -140,9 +151,16 @@ end
     return ((three * mdotr * rx - mx) * inv_r3, (three * mdotr * ry - my) * inv_r3, (three * mdotr * rz - mz) * inv_r3)
 end
 
+@inline function eval_b0(
+        phys::MultiIonPhysics{NF, UsePe, NV, true, BF, FT}, x::FT, y::FT, z::FT,
+    )::NTuple{3, FT} where {NF, UsePe, NV, BF <: AbstractMagneticField, FT <: AbstractFloat}
+    b = phys.b0_field(x, y, z)
+    return (FT(b[1]), FT(b[2]), FT(b[3]))
+end
+
 @inline function cons_to_prim(
-        ::MultiIonPhysics{NF, UsePe, NV, FT}, u::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, UsePe, NV, FT <: AbstractFloat}
+        ::MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT}, u::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = MultiIonEq{NF, UsePe}
     tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
     o1 = one(FT)
@@ -157,8 +175,8 @@ end
 end
 
 @inline function prim_to_cons_state(
-        ::MultiIonPhysics{NF, UsePe, NV, FT}, w::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, UsePe, NV, FT <: AbstractFloat}
+        ::MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT}, w::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = MultiIonEq{NF, UsePe}
     u = MVector{NV, FT}(w)
     @inbounds for f in 1:NF
@@ -183,8 +201,8 @@ end
 end
 
 @inline function _charge_avg_velocity(
-        phys::MultiIonPhysics{NF, UsePe, NV, FT}, w::SVector{NV, FT},
-    ) where {NF, UsePe, NV, FT <: AbstractFloat}
+        phys::MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT}, w::SVector{NV, FT},
+    ) where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = MultiIonEq{NF, UsePe}
     z0 = zero(FT)
     tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
@@ -201,9 +219,9 @@ end
 end
 
 @inline function _multiion_phys_flux(
-        phys::MultiIonPhysics{NF, UsePe, NV, FT}, w::SVector{NV, FT},
+        phys::MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT}, w::SVector{NV, FT},
         dir::Int, b0::NTuple{3, FT},
-    ) where {NF, UsePe, NV, FT <: AbstractFloat}
+    ) where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = MultiIonEq{NF, UsePe}
     NFLX = nflux(Eq)
     z0 = zero(FT)
@@ -257,13 +275,18 @@ end
 end
 
 @inline function _multiion_cmax(
-        phys::MultiIonPhysics{NF, UsePe, NV, FT}, w::SVector{NV, FT},
+        phys::MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT}, w::SVector{NV, FT},
         dir::Int, b0::NTuple{3, FT},
-    )::FT where {NF, UsePe, NV, FT <: AbstractFloat}
+    )::FT where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = MultiIonEq{NF, UsePe}
     tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
     bx = w[iBx(Eq)] + b0[1]; by = w[iBy(Eq)] + b0[2]; bz = w[iBz(Eq)] + b0[3]
     b2 = bx * bx + by * by + bz * bz
+    rho_tot = zero(FT)
+    @inbounds for f in 1:NF
+        rho_tot += max(tiny, w[iFluidRho(Eq, f)])
+    end
+    va2 = b2 / max(tiny, rho_tot)
     cmax = zero(FT)
     nf_t = FT(NF)
     @inbounds for f in 1:NF
@@ -272,7 +295,6 @@ end
         if UsePe
             cs2 += phys.gamma_e * w[iPe(Eq)] / (rho * nf_t)
         end
-        va2 = b2 / rho
         un = dir == 1 ? w[iFluidMx(Eq, f)] : (dir == 2 ? w[iFluidMy(Eq, f)] : w[iFluidMz(Eq, f)])
         c = abs(un) + sqrt(cs2 + va2)
         c > cmax && (cmax = c)
@@ -281,10 +303,10 @@ end
 end
 
 @inline function face_flux(
-        phys::MultiIonPhysics{NF, UsePe, NV, FT}, scheme::Flx,
+        phys::MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT}, scheme::Flx,
         wL::SVector{NV, FT}, wR::SVector{NV, FT},
         dir::Int, b0::NTuple{3, FT},
-    ) where {NF, UsePe, NV, FT <: AbstractFloat, Flx <: AbstractFluxScheme}
+    ) where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat, Flx <: AbstractFluxScheme}
     Eq = MultiIonEq{NF, UsePe}
     NFLX = nflux(Eq)
     NFC = nface_comp(phys)
@@ -304,9 +326,9 @@ end
     out[NFLX + 1] = cmax
     out[NFLX + 2] = half * (wL[iBx(Eq) + dir - 1] + wR[iBx(Eq) + dir - 1])
     out[NFLX + 3] = half * (upL + upR)
-    out[NFLX + 4] = wHat[iBx(Eq)] + b0[1]
-    out[NFLX + 5] = wHat[iBy(Eq)] + b0[2]
-    out[NFLX + 6] = wHat[iBz(Eq)] + b0[3]
+    out[NFLX + 4] = wHat[iBx(Eq)]
+    out[NFLX + 5] = wHat[iBy(Eq)]
+    out[NFLX + 6] = wHat[iBz(Eq)]
     if UsePe
         out[NFLX + 7] = wHat[iPe(Eq)]
     end
@@ -314,12 +336,12 @@ end
 end
 
 @inline function update_cell(
-        phys::MultiIonPhysics{NF, UsePe, NV, FT},
+        phys::MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT},
         u0::SVector{NV, FT}, u::SVector{NV, FT}, R::SVector{NFLX, FT},
         face_lo::NTuple{3, SVector{NFC, FT}}, face_hi::NTuple{3, SVector{NFC, FT}},
         inv_dx::NTuple{3, FT}, xyz::NTuple{3, FT},
         dt::FT, stage::StageInfo,
-    )::Tuple{SVector{NV, FT}, Bool} where {NF, UsePe, NV, FT <: AbstractFloat, NFLX, NFC}
+    )::Tuple{SVector{NV, FT}, Bool} where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat, NFLX, NFC}
     Eq = MultiIonEq{NF, UsePe}
     z0 = zero(FT)
     o1 = one(FT)
@@ -439,11 +461,11 @@ end
 end
 
 @inline function _cell_wave_rate(
-        phys::MultiIonPhysics{NF, UsePe, NV, FT}, uc::SVector{NV, FT},
+        phys::MultiIonPhysics{NF, UsePe, NV, UseB0, BF, FT}, uc::SVector{NV, FT},
         plo::NTuple{3, FT}, dx::NTuple{3, FT},
         inv_dx::NTuple{3, FT}, active::NTuple{3, Bool},
         i::Int, j::Int, k::Int,
-    )::FT where {NF, UsePe, NV, FT <: AbstractFloat}
+    )::FT where {NF, UsePe, NV, UseB0, BF, FT <: AbstractFloat}
     w = cons_to_prim(phys, uc)
     z0 = zero(FT)
     b0 = has_b0(phys) ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (z0, z0, z0)

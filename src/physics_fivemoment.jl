@@ -7,7 +7,11 @@ Two-fluid (ion + electron, `NF=2`) or `NF`-fluid five-moment plasma coupled to M
 equations (`Bx, By, Bz, Ex, Ey, Ez, HypB, HypE`) with exact point-implicit Lorentz/current
 coupling per cell.
 """
-struct FiveMomentPhysics{NF, NV, FT <: AbstractFloat} <: AbstractPhysics{FiveMomentEq{NF}}
+struct FiveMomentPhysics{
+        NF, NV, UseB0,
+        BF <: Union{Nothing, AbstractMagneticField},
+        FT <: AbstractFloat,
+    } <: AbstractPhysics{FiveMomentEq{NF}}
     gamma::SVector{NF, FT}
     gamma_m1::SVector{NF, FT}
     inv_gamma_m1::SVector{NF, FT}
@@ -19,6 +23,8 @@ struct FiveMomentPhysics{NF, NV, FT <: AbstractFloat} <: AbstractPhysics{FiveMom
     rho_min::FT
     p_min::FT
     fixed_state::SVector{NV, FT}
+    body_state::SVector{NV, FT}
+    b0_field::BF
 end
 
 function FiveMomentPhysics(
@@ -31,7 +37,9 @@ function FiveMomentPhysics(
         rho_min::Float64 = 1.0e-10,
         p_min::Float64 = 1.0e-10,
         fixed_state::Union{Nothing, AbstractVector{<:Real}, Tuple} = nothing,
-    ) where {NF}
+        body_state::Union{Nothing, AbstractVector{<:Real}, Tuple} = nothing,
+        b0_field::BF = nothing,
+    ) where {NF, BF <: Union{Nothing, AbstractMagneticField}}
     Eq = FiveMomentEq{NF}
     nv = nvar(Eq)
     g_vec = gamma isa Real ? SVector{NF, Float64}(ntuple(_ -> Float64(gamma), NF)) : SVector{NF, Float64}(gamma)
@@ -48,20 +56,22 @@ function FiveMomentPhysics(
     else
         SVector{nv, Float64}(fixed_state)
     end
-    return FiveMomentPhysics{NF, nv, Float64}(
+    bs = body_state === nothing ? fs : SVector{nv, Float64}(body_state)
+    use_b0 = b0_field !== nothing
+    return FiveMomentPhysics{NF, nv, use_b0, BF, Float64}(
         g_vec, gm1, igm1, qm, c_light, c_light * c_light,
-        hyp_decay, beta_point_impl, rho_min, p_min, fs,
+        hyp_decay, beta_point_impl, rho_min, p_min, fs, bs, b0_field,
     )
 end
 
 @inline _to_precision(
-    ::Type{FT}, phys::FiveMomentPhysics{NF, NV, FT},
-) where {NF, NV, FT <: AbstractFloat} = phys
+    ::Type{FT}, phys::FiveMomentPhysics{NF, NV, UseB0, BF, FT},
+) where {NF, NV, UseB0, BF, FT <: AbstractFloat} = phys
 
 @inline function _to_precision(
-        ::Type{FT}, phys::FiveMomentPhysics{NF, NV},
-    ) where {NF, NV, FT <: AbstractFloat}
-    return FiveMomentPhysics{NF, NV, FT}(
+        ::Type{FT}, phys::FiveMomentPhysics{NF, NV, UseB0, BF},
+    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
+    return FiveMomentPhysics{NF, NV, UseB0, BF, FT}(
         SVector{NF, FT}(phys.gamma),
         SVector{NF, FT}(phys.gamma_m1),
         SVector{NF, FT}(phys.inv_gamma_m1),
@@ -73,20 +83,29 @@ end
         FT(phys.rho_min),
         FT(phys.p_min),
         SVector{NV, FT}(phys.fixed_state),
+        SVector{NV, FT}(phys.body_state),
+        phys.b0_field,
     )
 end
 
 @inline nface_comp(::FiveMomentPhysics{NF}) where {NF} = nflux(FiveMomentEq{NF}) + 1
 @inline icmax(::FiveMomentPhysics{NF}) where {NF} = nflux(FiveMomentEq{NF}) + 1
-@inline has_b0(::FiveMomentPhysics)::Bool = false
+@inline has_b0(::FiveMomentPhysics{NF, NV, UseB0}) where {NF, NV, UseB0} = UseB0
 @inline has_after_step(::FiveMomentPhysics)::Bool = false
 @inline eval_b0(
-    ::FiveMomentPhysics{NF, NV, FT}, ::FT, ::FT, ::FT,
-) where {NF, NV, FT <: AbstractFloat} = (zero(FT), zero(FT), zero(FT))
+    ::FiveMomentPhysics{NF, NV, false, BF, FT}, ::FT, ::FT, ::FT,
+) where {NF, NV, BF, FT <: AbstractFloat} = (zero(FT), zero(FT), zero(FT))
+
+@inline function eval_b0(
+        phys::FiveMomentPhysics{NF, NV, true, BF, FT}, x::FT, y::FT, z::FT,
+    )::NTuple{3, FT} where {NF, NV, BF <: AbstractMagneticField, FT <: AbstractFloat}
+    b = phys.b0_field(x, y, z)
+    return (FT(b[1]), FT(b[2]), FT(b[3]))
+end
 
 @inline function cons_to_prim(
-        ::FiveMomentPhysics{NF, NV, FT}, u::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
+        ::FiveMomentPhysics{NF, NV, UseB0, BF, FT}, u::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
     tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
     o1 = one(FT)
@@ -101,8 +120,8 @@ end
 end
 
 @inline function prim_to_cons_state(
-        ::FiveMomentPhysics{NF, NV, FT}, w::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, NV, FT <: AbstractFloat}
+        ::FiveMomentPhysics{NF, NV, UseB0, BF, FT}, w::SVector{NV, FT},
+    )::SVector{NV, FT} where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
     u = MVector{NV, FT}(w)
     @inbounds for f in 1:NF
@@ -115,7 +134,7 @@ end
 end
 
 @inline _fixed_boundary_cons(phys::FiveMomentPhysics) = prim_to_cons_state(phys, phys.fixed_state)
-@inline _body_cons_state(phys::FiveMomentPhysics) = _fixed_boundary_cons(phys)
+@inline _body_cons_state(phys::FiveMomentPhysics) = prim_to_cons_state(phys, phys.body_state)
 
 @inline function _reflect_sign(::Type{FiveMomentEq{NF}}, dir::Int, n::Int)::Float64 where {NF}
     Eq = FiveMomentEq{NF}
@@ -131,8 +150,8 @@ end
 end
 
 @inline function _fivemom_phys_flux(
-        phys::FiveMomentPhysics{NF, NV, FT}, w::SVector{NV, FT}, dir::Int,
-    ) where {NF, NV, FT <: AbstractFloat}
+        phys::FiveMomentPhysics{NF, NV, UseB0, BF, FT}, w::SVector{NV, FT}, dir::Int,
+    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
     NFLX = nflux(Eq)
     z0 = zero(FT)
@@ -190,10 +209,10 @@ end
 end
 
 @inline function face_flux(
-        phys::FiveMomentPhysics{NF, NV, FT}, ::AbstractFluxScheme,
+        phys::FiveMomentPhysics{NF, NV, UseB0, BF, FT}, ::AbstractFluxScheme,
         wL::SVector{NV, FT}, wR::SVector{NV, FT},
         dir::Int, ::NTuple{3, FT},
-    ) where {NF, NV, FT <: AbstractFloat}
+    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
     NFLX = nflux(Eq)
     NFC = NFLX + 1
@@ -315,12 +334,12 @@ Lorentz + displacement-current linear system (zero allocation, O(NF) work).
 end
 
 @inline function update_cell(
-        phys::FiveMomentPhysics{NF, NV, FT},
+        phys::FiveMomentPhysics{NF, NV, UseB0, BF, FT},
         u0::SVector{NV, FT}, u::SVector{NV, FT}, R::SVector{NFLX, FT},
         ::NTuple{3, SVector{NFC, FT}}, ::NTuple{3, SVector{NFC, FT}},
-        ::NTuple{3, FT}, ::NTuple{3, FT},
+        ::NTuple{3, FT}, xyz::NTuple{3, FT},
         dt::FT, stage::StageInfo,
-    )::Tuple{SVector{NV, FT}, Bool} where {NF, NV, FT <: AbstractFloat, NFLX, NFC}
+    )::Tuple{SVector{NV, FT}, Bool} where {NF, NV, UseB0, BF, FT <: AbstractFloat, NFLX, NFC}
     Eq = FiveMomentEq{NF}
     z0 = zero(FT)
     o1 = one(FT)
@@ -335,18 +354,19 @@ end
     @inbounds for n in 1:NV
         unew[n] = base[n] + dt * R[n]
     end
-    # Charge density source for HypE: ∂HypE/∂t + ∇·E = ρ_q
+    # Charge density source for HypE: ∂HypE/∂t + ∇·E = c^2 ρ_q
     rho_q = z0
     @inbounds for f in 1:NF
         rho_q += phys.q_over_m[f] * u[iFluidRho(Eq, f)]
     end
-    unew[iHypE(Eq)] += dt * rho_q
+    unew[iHypE(Eq)] += dt * phys.c_light2 * rho_q
 
     # 2. Exact point-implicit update for coupled (M_1..M_NF, E) linear system:
-    #    dM_f/dt = (q/m)_f * (rho_f E + M_f × B)
+    #    dM_f/dt = (q/m)_f * (rho_f E + M_f × (B1 + B0))
     #    dE/dt   = -c^2 * sum_f (q/m)_f M_f
     # Solved analytically via exact block-Schur complement (zero allocation, O(NF))
-    bx = u[iBx(Eq)]; by = u[iBy(Eq)]; bz = u[iBz(Eq)]
+    b0 = eval_b0(phys, xyz[1], xyz[2], xyz[3])
+    bx = u[iBx(Eq)] + b0[1]; by = u[iBy(Eq)] + b0[2]; bz = u[iBz(Eq)] + b0[3]
     bdt = phys.beta_point_impl * dt
     rho_v = MVector{NF, FT}(undef)
     rhs_mx = MVector{NF, FT}(undef)
@@ -433,11 +453,11 @@ end
 end
 
 @inline function _cell_wave_rate(
-        phys::FiveMomentPhysics{NF, NV, FT}, uc::SVector{NV, FT},
+        phys::FiveMomentPhysics{NF, NV, UseB0, BF, FT}, uc::SVector{NV, FT},
         ::NTuple{3, FT}, ::NTuple{3, FT},
         inv_dx::NTuple{3, FT}, active::NTuple{3, Bool},
         ::Int, ::Int, ::Int,
-    )::FT where {NF, NV, FT <: AbstractFloat}
+    )::FT where {NF, NV, UseB0, BF, FT <: AbstractFloat}
     Eq = FiveMomentEq{NF}
     w = cons_to_prim(phys, uc)
     z0 = zero(FT)

@@ -847,13 +847,21 @@ function _after_step_level!(solver::FluidSolver{Eq}, lev::Int, dt::Float64, ::Va
     u_mf = solver.state_new[lev + 1]
     cs_mf = solver.grid.cell_status[lev + 1]
     phys = solver.phys
+    use_b0_flag = has_b0(phys)
+    plo = AMReX.prob_lo(solver.grid, lev)
+    dx = AMReX.cell_size(solver.grid, lev)
     _each_fab(u_mf, solver.solver_cfg.use_threading, solver._tile_buf; allow_tiling = true) do mfi, vbx, u_arr
         rx, ry, rz = AMReX.bounds(vbx)
         cs_arr = AMReX.iarray4(cs_mf, mfi)
         @inbounds for k in rz, j in ry, i in rx
             Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
             uc = _load_svec(u_arr, i, j, k, Val(NV))
-            un = after_step_cell(phys, uc, dt)
+            un = if use_b0_flag
+                b0 = eval_b0(phys, cell_center(plo, dx, i, j, k)...)
+                after_step_cell(phys, uc, dt, b0)
+            else
+                after_step_cell(phys, uc, dt)
+            end
             for n in 1:NV
                 u_arr[i, j, k, n] = un[n]
             end
