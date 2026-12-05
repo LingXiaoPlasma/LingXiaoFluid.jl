@@ -563,7 +563,8 @@ function _update_cells_fab!(
         ::Val{ActiveDirs},
         dt::Float64, cfl::Float64, stage::StageInfo,
         phys::Phys, ::Val{NV}, ::Val{NF}, ::Val{NFC},
-    )::Int where {ActiveDirs, Phys, NV, NF, NFC}
+        body_fix_b::Bool = true,
+    )::Int where {ActiveDirs, Eq, Phys <: AbstractPhysics{Eq}, NV, NF, NFC}
     ax1, ax2, ax3 = ActiveDirs
     ix = ax1 ? inv_dx[1] : 0.0
     iy = ax2 ? inv_dx[2] : 0.0
@@ -575,7 +576,29 @@ function _update_cells_fab!(
 
     @inbounds for k in rz, j in ry, i in rx
         s = cs_arr[i, j, k, 1]
-        Bit.is_true_leaf(s) || continue
+        if !Bit.is_true_leaf(s)
+            if !body_fix_b && Bit.is_leaf(s)
+                iblo, ibhi = _body_b_bounds(Eq)
+                if iblo <= ibhi
+                    add_old = add_to_old_state(stage)
+                    c1 = (!add_old && stage.i_stage > 1) ? rk_old_weight(Float64, stage) : 0.0
+                    c2 = 1.0 - c1
+                    for n in iblo:ibhi
+                        rn = 0.0
+                        ax1 && (rn -= (fx_arr[i + 1, j, k, n] - fx_arr[i, j, k, n]) * ix)
+                        ax2 && (rn -= (fy_arr[i, j + 1, k, n] - fy_arr[i, j, k, n]) * iy)
+                        ax3 && (rn -= (fz_arr[i, j, k + 1, n] - fz_arr[i, j, k, n]) * iz)
+                        base_n = add_old ? u0_arr[i, j, k, n] : u_arr[i, j, k, n]
+                        bn = base_n + dt * rn
+                        if !add_old && stage.i_stage > 1
+                            bn = c1 * u0_arr[i, j, k, n] + c2 * bn
+                        end
+                        u_arr[i, j, k, n] = bn
+                    end
+                end
+            end
+            continue
+        end
 
         u0 = _load_svec(u0_arr, i, j, k, Val(NV))
         uc = _load_svec(u_arr, i, j, k, Val(NV))
@@ -631,30 +654,31 @@ end
         active_dirs::NTuple{3, Bool},
         dt::Float64, cfl::Float64, stage::StageInfo,
         phys::Phys, nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
+        body_fix_b::Bool = true,
     )::Int where {Phys, NV, NF, NFC}
     return if active_dirs[1]
         if active_dirs[2]
             if active_dirs[3]
-                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, true, true)), dt, cfl, stage, phys, nv, nf, nfc)
+                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, true, true)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
             else
-                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, true, false)), dt, cfl, stage, phys, nv, nf, nfc)
+                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, true, false)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
             end
         elseif active_dirs[3]
-            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, false, true)), dt, cfl, stage, phys, nv, nf, nfc)
+            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, false, true)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
         else
-            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, false, false)), dt, cfl, stage, phys, nv, nf, nfc)
+            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, false, false)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
         end
     else
         if active_dirs[2]
             if active_dirs[3]
-                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, true, true)), dt, cfl, stage, phys, nv, nf, nfc)
+                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, true, true)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
             else
-                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, true, false)), dt, cfl, stage, phys, nv, nf, nfc)
+                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, true, false)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
             end
         elseif active_dirs[3]
-            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, false, true)), dt, cfl, stage, phys, nv, nf, nfc)
+            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, false, true)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
         else
-            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, false, false)), dt, cfl, stage, phys, nv, nf, nfc)
+            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, false, false)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
         end
     end
 end
@@ -664,6 +688,7 @@ function _update_cells_level_serial!(
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         ::Val{ActiveDirs}, dt_stage::Float64, cfl::Float64, stage::StageInfo,
         nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
+        body_fix_b::Bool = true,
     )::Int where {ActiveDirs, NV, NF, NFC}
     solver._n_bad_acc = 0
     phys = solver.phys
@@ -678,7 +703,7 @@ function _update_cells_level_serial!(
             AMReX.array4(fz_mf, mfi),
             rx, ry, rz, plo, dx, inv_dx, Val(ActiveDirs),
             dt_stage, cfl, stage,
-            phys, nv, nf, nfc,
+            phys, nv, nf, nfc, body_fix_b,
         )
     end
     return solver._n_bad_acc
@@ -690,6 +715,7 @@ end
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         ::Val{ActiveDirs}, dt_stage::Float64, cfl::Float64, stage::StageInfo,
         phys::Phys, nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
+        body_fix_b::Bool = true,
     )::Int where {ActiveDirs, Phys, NV, NF, NFC}
     length(nbuf) < ntiles && resize!(nbuf, ntiles)
     Threads.@threads :static for idx in 1:ntiles
@@ -705,7 +731,7 @@ end
             AMReX.array4(fz_mf, th),
             rx, ry, rz, plo, dx, inv_dx, Val(ActiveDirs),
             dt_stage, cfl, stage,
-            phys, nv, nf, nfc,
+            phys, nv, nf, nfc, body_fix_b,
         )
     end
     total_bad = 0
@@ -720,6 +746,7 @@ end
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         ::Val{ActiveDirs}, dt_stage::Float64, cfl::Float64, stage::StageInfo,
         nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
+        body_fix_b::Bool = true,
     )::Int where {ActiveDirs, NV, NF, NFC}
     nloc = Int(AMReX.local_size(u_mf))
     nloc == 0 && return 0
@@ -735,14 +762,14 @@ end
             AMReX.array4(u0_mf, th1), e1[2], AMReX.iarray4(cs_mf, th1),
             AMReX.array4(fx_mf, th1), AMReX.array4(fy_mf, th1), AMReX.array4(fz_mf, th1),
             rx1, ry1, rz1, plo, dx, inv_dx, Val(ActiveDirs),
-            dt_stage, cfl, stage, solver.phys, nv, nf, nfc,
+            dt_stage, cfl, stage, solver.phys, nv, nf, nfc, body_fix_b,
         )
     end
     return _update_cells_run_threaded!(
         tbuf, solver._nbad_buf, ntiles,
         u0_mf, cs_mf, fx_mf, fy_mf, fz_mf,
         plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage,
-        solver.phys, nv, nf, nfc,
+        solver.phys, nv, nf, nfc, body_fix_b,
     )
 end
 
@@ -763,16 +790,17 @@ function _update_cells_level_typed!(
     nf = Val(nflux(Eq))
     nfc = Val(nface_comp(solver.phys))
     cfl = solver.solver_cfg.cfl
+    fix_b = solver.grid.config.body_fix_b
 
     if !solver.solver_cfg.use_threading || Threads.nthreads() <= 1
         return _update_cells_level_serial!(
             solver, u0_mf, u_mf, cs_mf, fx_mf, fy_mf, fz_mf,
-            plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc,
+            plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc, fix_b,
         )
     end
     return _update_cells_level_threaded!(
         solver, u0_mf, u_mf, cs_mf, fx_mf, fy_mf, fz_mf,
-        plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc,
+        plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc, fix_b,
     )
 end
 

@@ -19,6 +19,7 @@ struct FiveMomentPhysics{
     c_light::FT
     c_light2::FT
     hyp_decay::FT
+    hyp_e_decay::FT
     beta_point_impl::FT
     rho_min::FT
     p_min::FT
@@ -33,6 +34,7 @@ function FiveMomentPhysics(
         q_over_m::Union{AbstractVector{<:Real}, Tuple} = (1.0, -25.0),
         c_light::Float64 = 10.0,
         hyp_decay::Float64 = 0.1,
+        hyp_e_decay::Union{Nothing, Float64} = nothing,
         beta_point_impl::Float64 = 1.0,
         rho_min::Float64 = 1.0e-10,
         p_min::Float64 = 1.0e-10,
@@ -58,9 +60,10 @@ function FiveMomentPhysics(
     end
     bs = body_state === nothing ? fs : SVector{nv, Float64}(body_state)
     use_b0 = b0_field !== nothing
+    he_dec = hyp_e_decay === nothing ? hyp_decay : hyp_e_decay
     return FiveMomentPhysics{NF, nv, use_b0, BF, Float64}(
         g_vec, gm1, igm1, qm, c_light, c_light * c_light,
-        hyp_decay, beta_point_impl, rho_min, p_min, fs, bs, b0_field,
+        hyp_decay, he_dec, beta_point_impl, rho_min, p_min, fs, bs, b0_field,
     )
 end
 
@@ -79,6 +82,7 @@ end
         FT(phys.c_light),
         FT(phys.c_light2),
         FT(phys.hyp_decay),
+        FT(phys.hyp_e_decay),
         FT(phys.beta_point_impl),
         FT(phys.rho_min),
         FT(phys.p_min),
@@ -509,10 +513,13 @@ end
         end
     end
 
-    if stage.i_stage == stage.n_stage && phys.hyp_decay > z0
-        dec = exp(-dt * phys.c_light * phys.hyp_decay)
-        unew[iHypB(Eq)] *= dec
-        unew[iHypE(Eq)] *= dec
+    if stage.i_stage == stage.n_stage
+        if phys.hyp_decay > z0
+            unew[iHypB(Eq)] *= exp(-dt * phys.c_light * phys.hyp_decay)
+        end
+        if phys.hyp_e_decay > z0
+            unew[iHypE(Eq)] *= exp(-dt * phys.c_light * phys.hyp_e_decay)
+        end
     end
 
     return SVector{NV, FT}(unew), is_bad

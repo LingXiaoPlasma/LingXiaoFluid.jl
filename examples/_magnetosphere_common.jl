@@ -179,6 +179,7 @@ function _build_magnetosphere_grid(
         refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[],
         n_ghost::Int = 2,
         max_grid_size::Int = 64,
+        body_fix_b::Bool = true,
     )
     gcfg = GridConfig(
         n_cells = (p.nx, p.ny, 1),
@@ -191,6 +192,7 @@ function _build_magnetosphere_grid(
         use_body = true,
         body_center = (0.0, 0.0, 0.0),
         body_radius = p.R_body,
+        body_fix_b = body_fix_b,
     )
     return FluidGrid(gcfg; refine_shapes = refine_shapes)
 end

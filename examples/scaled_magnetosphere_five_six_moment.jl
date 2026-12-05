@@ -100,7 +100,8 @@ function _build_five_six_physics(
     pi_b = rho_b * p.t_body_frac * p.p_i_sw
     pe_b = rho_b * p.t_body_frac * p.p_e_sw
 
-    hyp_decay = parse(Float64, get(ENV, "HYP_DECAY", "0.1"))
+    hyp_decay = parse(Float64, get(ENV, "HYP_DECAY", "0.2"))
+    hyp_e_decay = haskey(ENV, "HYP_E_DECAY") ? parse(Float64, ENV["HYP_E_DECAY"]) : hyp_decay
     beta_pi = parse(Float64, get(ENV, "BETA_POINT_IMPL", "0.5"))
 
     if case_name == "five_moment"
@@ -120,6 +121,7 @@ function _build_five_six_physics(
             q_over_m = (1.0, -mi_over_me),
             c_light = p.c_light,
             hyp_decay = hyp_decay,
+            hyp_e_decay = hyp_e_decay,
             beta_point_impl = beta_pi,
             rho_min = 1.0e-5,
             p_min = 1.0e-6,
@@ -148,6 +150,7 @@ function _build_five_six_physics(
             q_over_m = (1.0, -mi_over_me),
             c_light = p.c_light,
             hyp_decay = hyp_decay,
+            hyp_e_decay = hyp_e_decay,
             beta_point_impl = beta_pi,
             use_constant_tau = use_const_tau,
             tau_instability = tau_instab,
@@ -169,7 +172,7 @@ function _run_five_six_solver(
         p::_MagnetosphereParams, mi_over_me::Float64,
     ) where {Eq <: Union{FiveMomentEq{2}, SixMomentEq{2}}}
     cfl = parse(Float64, get(ENV, "CFL", "0.35"))
-    grid = _build_magnetosphere_grid(p; n_ghost = 2)
+    grid = _build_magnetosphere_grid(p; n_ghost = 2, body_fix_b = false)
     bc_cfg = _build_magnetosphere_bc(p)
     sw_cons = prim_to_cons_state(phys, sw_prim)
     vary_bc = _ShieldedInflowBC(sw_cons, iBx(Eq), p.b0_model)

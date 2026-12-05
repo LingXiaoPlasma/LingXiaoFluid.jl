@@ -2,6 +2,28 @@
 
 @inline _physics_eq(::LF.AbstractPhysics{Eq}) where {Eq} = Eq
 
+@inline _apply_b0_float_cell!(
+    ::Val{false}, arr, phys, ::Type{Eq}, i::Int, j::Int, k::Int,
+    ii::Int, jj::Int, kk::Int, plo::NTuple{3, FT}, dx::NTuple{3, FT},
+) where {Eq, FT <: AbstractFloat} = nothing
+
+@inline function _apply_b0_float_cell!(
+        ::Val{true}, arr, phys, ::Type{Eq}, i::Int, j::Int, k::Int,
+        ii::Int, jj::Int, kk::Int, plo::NTuple{3, FT}, dx::NTuple{3, FT},
+    ) where {Eq, FT <: AbstractFloat}
+    ibx = LF.iBx(Eq)
+    iby = LF.iBy(Eq)
+    ibz = LF.iBz(Eq)
+    b0_edge = LF.eval_b0(phys, LF.cell_center(plo, dx, ii, jj, kk)...)
+    b0_ghost = LF.eval_b0(phys, LF.cell_center(plo, dx, i, j, k)...)
+    @inbounds begin
+        arr[i, j, k, ibx] += b0_edge[1] - b0_ghost[1]
+        arr[i, j, k, iby] += b0_edge[2] - b0_ghost[2]
+        arr[i, j, k, ibz] += b0_edge[3] - b0_ghost[3]
+    end
+    return nothing
+end
+
 @kernel function _outer_bc_dir_kernel!(
         mf_entries,
         @Const(max_fnz::Int),
@@ -17,9 +39,11 @@
         @Const(use_vary_fixed::Bool),
         @Const(signs::SVector{NV, FT}),
         vary_fn,
+        @Const(phys::Phys),
+        ::Val{UseB0},
         ::Val{Dir},
         ::Val{NV},
-    ) where {FT <: AbstractFloat, Dir, NV}
+    ) where {FT <: AbstractFloat, Phys, UseB0, Dir, NV}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_fnz + 1
     tz = (zf - 1) % max_fnz + 1
@@ -71,6 +95,8 @@
                     @inbounds for n in 1:NV
                         arr[i, j, k, n] = arr[ii, jj, kk, n]
                     end
+                    Eq = _physics_eq(phys)
+                    _apply_b0_float_cell!(Val(UseB0), arr, phys, Eq, i, j, k, ii, jj, kk, plo, dx)
                 end
             end
         end
@@ -94,6 +120,20 @@ function _has_host_vary_bc(grid::LF.FluidGrid, bc::LF.BCConfig, vary_fn)::Bool
     return false
 end
 
+function _has_float_bc(grid::LF.FluidGrid, bc::LF.BCConfig)::Bool
+    is_per = grid.config.is_periodic
+    if !is_per[1] && (bc.xlo == LF.BC_FLOAT || bc.xhi == LF.BC_FLOAT)
+        return true
+    end
+    if !is_per[2] && !grid.is_fake_1d && (bc.ylo == LF.BC_FLOAT || bc.yhi == LF.BC_FLOAT)
+        return true
+    end
+    if !is_per[3] && !grid.is_fake_2d && (bc.zlo == LF.BC_FLOAT || bc.zhi == LF.BC_FLOAT)
+        return true
+    end
+    return false
+end
+
 function LF._gpu_apply_outer_bc!(
         mf::AMReX.JlMultiFab, grid::LF.FluidGrid, lev::Int, bc::LF.BCConfig,
         phys, time::Float64, vary_fn,
@@ -110,24 +150,24 @@ function LF._gpu_apply_outer_bc!(
     phys_dev = LF._to_precision(_AMREX_FT, phys)
     fixed_u_f64 = SVector{NV, Float64}(LF._fixed_boundary_cons(phys))
 
-    # Pinned-host staging fallback ONLY for non-isbits user vary_fn closures (not SolarWindTable)
-    if _has_host_vary_bc(grid, bc, vary_fn)
+    # Pinned-host staging fallback for non-isbits user vary_fn or non-isbits B0 fields with BC_FLOAT
+    if _has_host_vary_bc(grid, bc, vary_fn) || (_needs_tabulated_b0(phys) && _has_float_bc(grid, bc))
         AMReX.sync_julia_stream!()
         host_mf = AMReX.pinned_multifab(mf)
         AMReX.copy_mf_to_host!(host_mf, mf; nghost = Int32(grid.config.n_ghost))
         AMReX.each_fab(host_mf; tiling = false) do _, _, arr
             ax, ay, az = axes(arr, 1), axes(arr, 2), axes(arr, 3)
             if !is_per[1]
-                first(ax) < dlo[1] && LF._fill_face_bc!(arr, bc.xlo, Val(1), -1, dlo[1], first(ax):(dlo[1] - 1), ay, az, plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
-                last(ax) > dhi[1] && LF._fill_face_bc!(arr, bc.xhi, Val(1), +1, dhi[1], (dhi[1] + 1):last(ax), ay, az, plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
+                first(ax) < dlo[1] && LF._fill_face_bc!(arr, bc.xlo, Val(1), -1, dlo[1], first(ax):(dlo[1] - 1), ay, az, plo, dx, time, fixed_u_f64, vary_fn, phys, Eq, Val(NV))
+                last(ax) > dhi[1] && LF._fill_face_bc!(arr, bc.xhi, Val(1), +1, dhi[1], (dhi[1] + 1):last(ax), ay, az, plo, dx, time, fixed_u_f64, vary_fn, phys, Eq, Val(NV))
             end
             if !is_per[2] && !grid.is_fake_1d
-                first(ay) < dlo[2] && LF._fill_face_bc!(arr, bc.ylo, Val(2), -1, dlo[2], ax, first(ay):(dlo[2] - 1), az, plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
-                last(ay) > dhi[2] && LF._fill_face_bc!(arr, bc.yhi, Val(2), +1, dhi[2], ax, (dhi[2] + 1):last(ay), az, plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
+                first(ay) < dlo[2] && LF._fill_face_bc!(arr, bc.ylo, Val(2), -1, dlo[2], ax, first(ay):(dlo[2] - 1), az, plo, dx, time, fixed_u_f64, vary_fn, phys, Eq, Val(NV))
+                last(ay) > dhi[2] && LF._fill_face_bc!(arr, bc.yhi, Val(2), +1, dhi[2], ax, (dhi[2] + 1):last(ay), az, plo, dx, time, fixed_u_f64, vary_fn, phys, Eq, Val(NV))
             end
             if !is_per[3] && !grid.is_fake_2d
-                first(az) < dlo[3] && LF._fill_face_bc!(arr, bc.zlo, Val(3), -1, dlo[3], ax, ay, first(az):(dlo[3] - 1), plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
-                last(az) > dhi[3] && LF._fill_face_bc!(arr, bc.zhi, Val(3), +1, dhi[3], ax, ay, (dhi[3] + 1):last(az), plo, dx, time, fixed_u_f64, vary_fn, Eq, Val(NV))
+                first(az) < dlo[3] && LF._fill_face_bc!(arr, bc.zlo, Val(3), -1, dlo[3], ax, ay, first(az):(dlo[3] - 1), plo, dx, time, fixed_u_f64, vary_fn, phys, Eq, Val(NV))
+                last(az) > dhi[3] && LF._fill_face_bc!(arr, bc.zhi, Val(3), +1, dhi[3], ax, ay, (dhi[3] + 1):last(az), plo, dx, time, fixed_u_f64, vary_fn, phys, Eq, Val(NV))
             end
         end
         AMReX.copy_mf_to_device!(mf, host_mf; nghost = Int32(grid.config.n_ghost))
@@ -147,6 +187,13 @@ function LF._gpu_apply_outer_bc!(
     use_vary_fixed = vary_fn isa LF.SolarWindTable
     vary_fixed_u = use_vary_fixed ? SVector{NV, _AMREX_FT}(vary_fn(0.0, 0.0, 0.0, time)) : fixed_u
     vary_dev = use_vary_fixed ? nothing : vary_fn
+    if _needs_tabulated_b0(phys_dev)
+        phys_kern = _with_b0_field(phys_dev, _PreTabB0((zero(_AMREX_FT), zero(_AMREX_FT), zero(_AMREX_FT))))
+        use_b0_kern = false
+    else
+        phys_kern = phys_dev
+        use_b0_kern = LF.has_b0(phys_dev)
+    end
 
     backend = KA.get_backend(desc.entries)
     mzf = fnz * n_fabs
@@ -156,7 +203,7 @@ function LF._gpu_apply_outer_bc!(
         signs1 = SVector{NV, _AMREX_FT}(ntuple(n -> LF._reflect_sign(_AMREX_FT, Eq, 1, n), Val(NV)))
         _outer_bc_dir_kernel!(backend)(
             desc.entries, fnz, dlo[1], dhi[1], bc.xlo, bc.xhi, plo_ft, dx_ft, time_ft,
-            fixed_u, vary_fixed_u, use_vary_fixed, signs1, vary_dev, Val(1), Val(NV);
+            fixed_u, vary_fixed_u, use_vary_fixed, signs1, vary_dev, phys_kern, Val(use_b0_kern), Val(1), Val(NV);
             ndrange = (fnx, fny, mzf), workgroupsize = wg,
         )
     end
@@ -164,7 +211,7 @@ function LF._gpu_apply_outer_bc!(
         signs2 = SVector{NV, _AMREX_FT}(ntuple(n -> LF._reflect_sign(_AMREX_FT, Eq, 2, n), Val(NV)))
         _outer_bc_dir_kernel!(backend)(
             desc.entries, fnz, dlo[2], dhi[2], bc.ylo, bc.yhi, plo_ft, dx_ft, time_ft,
-            fixed_u, vary_fixed_u, use_vary_fixed, signs2, vary_dev, Val(2), Val(NV);
+            fixed_u, vary_fixed_u, use_vary_fixed, signs2, vary_dev, phys_kern, Val(use_b0_kern), Val(2), Val(NV);
             ndrange = (fnx, fny, mzf), workgroupsize = wg,
         )
     end
@@ -172,7 +219,7 @@ function LF._gpu_apply_outer_bc!(
         signs3 = SVector{NV, _AMREX_FT}(ntuple(n -> LF._reflect_sign(_AMREX_FT, Eq, 3, n), Val(NV)))
         _outer_bc_dir_kernel!(backend)(
             desc.entries, fnz, dlo[3], dhi[3], bc.zlo, bc.zhi, plo_ft, dx_ft, time_ft,
-            fixed_u, vary_fixed_u, use_vary_fixed, signs3, vary_dev, Val(3), Val(NV);
+            fixed_u, vary_fixed_u, use_vary_fixed, signs3, vary_dev, phys_kern, Val(use_b0_kern), Val(3), Val(NV);
             ndrange = (fnx, fny, mzf), workgroupsize = wg,
         )
     end
@@ -184,6 +231,9 @@ end
         @Const(cs_entries),
         @Const(max_fnz::Int),
         @Const(body_u::SVector{NV, FT}),
+        @Const(fix_b::Bool),
+        @Const(iblo::Int),
+        @Const(ibhi::Int),
         ::Val{NV},
     ) where {FT <: AbstractFloat, NV}
     tx, ty, zf = @index(Global, NTuple)
@@ -200,6 +250,7 @@ end
         sarr = @inbounds cs_entries[fab_idx].arr
         if Bit.is_body(@inbounds sarr[i, j, k, 1])
             @inbounds for n in 1:NV
+                (!fix_b && iblo <= n <= ibhi) && continue
                 arr[i, j, k, n] = body_u[n]
             end
         end
@@ -220,11 +271,12 @@ function LF._gpu_apply_body_bc!(
     (fnx == 0 || fny == 0 || fnz == 0) && return nothing
     phys_dev = LF._to_precision(_AMREX_FT, phys)
     body_u = SVector{NV, _AMREX_FT}(LF._body_cons_state(phys_dev))
+    iblo, ibhi = LF._body_b_bounds(Eq)
     backend = KA.get_backend(desc.entries)
     mzf = fnz * n_fabs
     wg = _choose_wg(fnx, fny, mzf; max_threads = 256)
     _body_bc_kernel!(backend)(
-        desc.entries, cs_desc.entries, fnz, body_u, Val(NV);
+        desc.entries, cs_desc.entries, fnz, body_u, grid.config.body_fix_b, iblo, ibhi, Val(NV);
         ndrange = (fnx, fny, mzf), workgroupsize = wg,
     )
     return nothing

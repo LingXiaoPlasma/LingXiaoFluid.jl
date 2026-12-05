@@ -29,6 +29,7 @@ struct SixMomentPhysics{
     c_light2::FT
     inv_c_light2::FT
     hyp_decay::FT
+    hyp_e_decay::FT
     use_point_implicit::Bool
     beta_point_impl::FT
     use_non_conservative::Bool
@@ -54,6 +55,7 @@ function SixMomentPhysics(
         mass_per_charge = nothing,
         c_light::Float64 = 10.0,
         hyp_decay::Float64 = 0.1,
+        hyp_e_decay::Union{Nothing, Float64} = nothing,
         use_point_implicit::Bool = true,
         beta_point_impl::Float64 = 0.5,
         use_non_conservative::Bool = false,
@@ -84,10 +86,11 @@ function SixMomentPhysics(
     bstate = body_state === nothing ? fstate : SVector{nv, Float64}(body_state)
     use_b0 = b0_field !== nothing
     c2 = c_light * c_light
+    he_dec = hyp_e_decay === nothing ? hyp_decay : hyp_e_decay
     return SixMomentPhysics{NF, nv, use_b0, BF, Float64}(
         g_vec, gm1, igm1, qm, mpc,
         c_light, c2, 1.0 / c2,
-        hyp_decay, use_point_implicit, beta_point_impl,
+        hyp_decay, he_dec, use_point_implicit, beta_point_impl,
         use_non_conservative, use_divb_source,
         uct, t_inst, t_glob,
         rho_min, p_min, fstate, bstate, b0_field,
@@ -111,6 +114,7 @@ end
         FT(phys.c_light2),
         FT(phys.inv_c_light2),
         FT(phys.hyp_decay),
+        FT(phys.hyp_e_decay),
         phys.use_point_implicit,
         FT(phys.beta_point_impl),
         phys.use_non_conservative,
@@ -719,10 +723,13 @@ end
     end
 
     # 6. GLM divergence-cleaning damping on final stage
-    if stage.i_stage == stage.n_stage && phys.hyp_decay > z0
-        dec = exp(-dt * phys.c_light * phys.hyp_decay)
-        unew[iHypB(Eq)] *= dec
-        unew[iHypE(Eq)] *= dec
+    if stage.i_stage == stage.n_stage
+        if phys.hyp_decay > z0
+            unew[iHypB(Eq)] *= exp(-dt * phys.c_light * phys.hyp_decay)
+        end
+        if phys.hyp_e_decay > z0
+            unew[iHypE(Eq)] *= exp(-dt * phys.c_light * phys.hyp_e_decay)
+        end
     end
 
     return SVector{NV, FT}(unew), is_bad

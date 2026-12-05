@@ -132,6 +132,9 @@ end
         @Const(cfl::FT),
         @Const(stage::LF.StageInfo),
         phys,
+        @Const(body_fix_b::Bool),
+        @Const(iblo::Int),
+        @Const(ibhi::Int),
         ::Val{ActiveDirs},
         ::Val{NV},
         ::Val{NF},
@@ -218,6 +221,32 @@ end
             if check_bad && is_bad
                 Atomix.@atomic d_nbad[1] += Int32(1)
             end
+        elseif !body_fix_b && Bit.is_leaf(s) && iblo <= ibhi
+            ax1, ax2, ax3 = ActiveDirs
+            z0 = zero(FT)
+            ix = ax1 ? inv_dx[1] : z0
+            iy = ax2 ? inv_dx[2] : z0
+            iz = ax3 ? inv_dx[3] : z0
+            u0_arr = @inbounds u0_entries[fab_idx].arr
+            u_arr = ue.arr
+            fx_arr = @inbounds fx_entries[fab_idx].arr
+            fy_arr = @inbounds fy_entries[fab_idx].arr
+            fz_arr = @inbounds fz_entries[fab_idx].arr
+            add_old = LF.add_to_old_state(stage)
+            c1 = (!add_old && stage.i_stage > 1) ? LF.rk_old_weight(FT, stage) : z0
+            c2 = one(FT) - c1
+            @inbounds for n in iblo:ibhi
+                rn = z0
+                ax1 && (rn -= (fx_arr[i + 1, j, k, n] - fx_arr[i, j, k, n]) * ix)
+                ax2 && (rn -= (fy_arr[i, j + 1, k, n] - fy_arr[i, j, k, n]) * iy)
+                ax3 && (rn -= (fz_arr[i, j, k + 1, n] - fz_arr[i, j, k, n]) * iz)
+                base_n = add_old ? u0_arr[i, j, k, n] : u_arr[i, j, k, n]
+                bn = base_n + dt * rn
+                if !add_old && stage.i_stage > 1
+                    bn = c1 * u0_arr[i, j, k, n] + c2 * bn
+                end
+                u_arr[i, j, k, n] = bn
+            end
         end
     end
 end
@@ -228,6 +257,7 @@ function _launch_update_cells!(
         plo::NTuple{3, FT}, dx::NTuple{3, FT}, inv_dx::NTuple{3, FT},
         dt_stage::FT, cfl::FT, stage::LF.StageInfo, phys,
         vad::Val{ActiveDirs}, vnv::Val{NV}, vnf::Val{NF}, vnfc::Val{NFC},
+        body_fix_b::Bool = true, iblo::Int = 0, ibhi::Int = -1,
     )::Int where {FT <: AbstractFloat, ActiveDirs, NV, NF, NFC}
     n_fabs = u_desc.n_fabs
     n_fabs == 0 && return 0
@@ -243,6 +273,7 @@ function _launch_update_cells!(
         fx_desc.entries, fy_desc.entries, fz_desc.entries,
         b0_entries, d_nbad, check_bad, mz,
         plo, dx, inv_dx, dt_stage, cfl, stage, phys,
+        body_fix_b, iblo, ibhi,
         vad, vnv, vnf, vnfc;
         ndrange = (mx, my, mzf), workgroupsize = wg,
     )
@@ -268,12 +299,14 @@ function LF._gpu_update_cells_level!(
     dx = _AMREX_FT.(AMReX.cell_size(solver.grid, lev))
     inv_dx = _AMREX_FT.(AMReX.inv_cell_size(solver.grid, lev))
     check_bad = solver.solver_cfg.use_fofc && solver.solver_cfg.n_order > 1
+    iblo, ibhi = LF._body_b_bounds(Eq)
     return _launch_update_cells!(
         cache.backend, u0_desc, u_desc, cs_desc, fx_desc, fy_desc, fz_desc, b0_entries,
         cache.d_nbad, check_bad,
         plo, dx, inv_dx, _AMREX_FT(dt_stage), _AMREX_FT(solver.solver_cfg.cfl),
         stage, cache.phys_dev,
         Val(ActiveDirs), Val(LF.nvar(Eq)), Val(LF.nflux(Eq)), Val(LF.nface_comp(solver.phys)),
+        solver.grid.config.body_fix_b, iblo, ibhi,
     )
 end
 

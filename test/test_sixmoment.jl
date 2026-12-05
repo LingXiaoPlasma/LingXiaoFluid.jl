@@ -583,4 +583,52 @@
         @test length(p8) == length(p16) == 7
         @test maximum(abs, SVector{3, Float64}(p8[end]) - SVector{3, Float64}(p16[end])) < 1.0e-12
     end
+
+    @testset "Independent hyp_e_decay Damping Across Multi-Fluid Physics" begin
+        stage2 = StageInfo(2, 2, true, true)
+        dt = 0.1
+        c_light = 10.0
+
+        # 5-moment
+        Eq5 = FiveMomentEq{2}
+        p5_def = FiveMomentPhysics(Eq5; c_light = c_light, hyp_decay = 0.2)
+        @test p5_def.hyp_e_decay == 0.2
+        p5 = FiveMomentPhysics(Eq5; c_light = c_light, hyp_decay = 0.2, hyp_e_decay = 20.0)
+        @test p5.hyp_decay == 0.2 && p5.hyp_e_decay == 20.0
+        w5 = SVector{18, Float64}(1.0, 0.0, 0.0, 0.0, 0.1, 0.04, 0.0, 0.0, 0.0, 0.1, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0)
+        u5 = prim_to_cons_state(p5, w5)
+        fc5 = zero(SVector{nface_comp(p5), Float64})
+        un5, bad5 = update_cell(p5, u5, u5, zero(SVector{nflux(Eq5), Float64}), (fc5, fc5, fc5), (fc5, fc5, fc5), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), dt, stage2)
+        @test !bad5
+        @test isapprox(un5[iHypB(Eq5)], exp(-dt * c_light * 0.2); rtol = 1.0e-13)
+        @test isapprox(un5[iHypE(Eq5)], exp(-dt * c_light * 20.0); rtol = 1.0e-13)
+
+        # 6-moment
+        Eq6 = SixMomentEq{2}
+        p6_def = SixMomentPhysics(Eq6; c_light = c_light, hyp_decay = 0.2)
+        @test p6_def.hyp_e_decay == 0.2
+        p6 = SixMomentPhysics(Eq6; c_light = c_light, hyp_decay = 0.2, hyp_e_decay = 20.0)
+        @test p6.hyp_decay == 0.2 && p6.hyp_e_decay == 20.0
+        w6 = SVector{20, Float64}(1.0, 0.0, 0.0, 0.0, 0.1, 0.1, 0.01, 0.0, 0.0, 0.0, 0.1, 0.1, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0)
+        u6 = prim_to_cons_state(p6, w6)
+        fc6 = zero(SVector{nface_comp(p6), Float64})
+        un6, bad6 = update_cell(p6, u6, u6, zero(SVector{nflux(Eq6), Float64}), (fc6, fc6, fc6), (fc6, fc6, fc6), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), dt, stage2)
+        @test !bad6
+        @test isapprox(un6[iHypB(Eq6)], exp(-dt * c_light * 0.2); rtol = 1.0e-13)
+        @test isapprox(un6[iHypE(Eq6)], exp(-dt * c_light * 20.0); rtol = 1.0e-13)
+
+        # 10-moment
+        Eq10 = TenMomentEq{2}
+        p10_def = TenMomentPhysics(Eq10; c_light = c_light, hyp_decay = 0.2)
+        @test p10_def.hyp_e_decay == 0.2
+        p10 = TenMomentPhysics(Eq10; c_light = c_light, hyp_decay = 0.2, hyp_e_decay = 20.0)
+        @test p10.hyp_decay == 0.2 && p10.hyp_e_decay == 20.0
+        w10 = SVector{28, Float64}(1.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.1, 0.0, 0.1, 0.04, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.1, 0.0, 0.1, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0)
+        u10 = prim_to_cons_state(p10, w10)
+        fc10 = zero(SVector{nface_comp(p10), Float64})
+        un10, bad10 = update_cell(p10, u10, u10, zero(SVector{28, Float64}), (fc10, fc10, fc10), (fc10, fc10, fc10), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), dt, stage2)
+        @test !bad10
+        @test isapprox(un10[iHypB(Eq10)], exp(-dt * c_light * 0.2); rtol = 1.0e-13)
+        @test isapprox(un10[iHypE(Eq10)], exp(-dt * c_light * 20.0); rtol = 1.0e-13)
+    end
 end

@@ -26,6 +26,7 @@ struct TenMomentPhysics{
     c_light2::FT
     inv_c_light2::FT
     hyp_decay::FT
+    hyp_e_decay::FT
     use_point_implicit::Bool
     beta_point_impl::FT
     k0::SVector{NF, FT}
@@ -42,6 +43,7 @@ function TenMomentPhysics(
         q_over_m::Union{Real, AbstractVector{<:Real}, Tuple} = NF == 2 ? (1.0, -25.0) : ntuple(f -> f == NF ? -25.0 : 1.0, NF),
         c_light::Float64 = 10.0,
         hyp_decay::Float64 = 0.1,
+        hyp_e_decay::Union{Nothing, Float64} = nothing,
         use_point_implicit::Bool = true,
         beta_point_impl::Float64 = 0.5,
         k0::Union{Real, AbstractVector{<:Real}, Tuple} = 0.0,
@@ -62,9 +64,10 @@ function TenMomentPhysics(
     bstate = body_state === nothing ? fstate : SVector{nv, Float64}(body_state)
     use_b0 = b0_field !== nothing
     c2 = c_light * c_light
+    he_dec = hyp_e_decay === nothing ? hyp_decay : hyp_e_decay
     return TenMomentPhysics{NF, nv, use_b0, BF, Float64}(
         qm, c_light, c2, 1.0 / c2,
-        hyp_decay, use_point_implicit, beta_point_impl,
+        hyp_decay, he_dec, use_point_implicit, beta_point_impl,
         k0_vec, nu_vec, rho_min, p_min, fstate, bstate, b0_field,
     )
 end
@@ -82,6 +85,7 @@ end
         FT(phys.c_light2),
         FT(phys.inv_c_light2),
         FT(phys.hyp_decay),
+        FT(phys.hyp_e_decay),
         phys.use_point_implicit,
         FT(phys.beta_point_impl),
         SVector{NF, FT}(phys.k0),
@@ -696,10 +700,13 @@ end
         isnan(unew[n]) && (is_bad = true)
     end
 
-    if stage.i_stage == stage.n_stage && phys.hyp_decay > z0
-        dec = exp(-dt * phys.c_light * phys.hyp_decay)
-        unew[iHypB(Eq)] *= dec
-        unew[iHypE(Eq)] *= dec
+    if stage.i_stage == stage.n_stage
+        if phys.hyp_decay > z0
+            unew[iHypB(Eq)] *= exp(-dt * phys.c_light * phys.hyp_decay)
+        end
+        if phys.hyp_e_decay > z0
+            unew[iHypE(Eq)] *= exp(-dt * phys.c_light * phys.hyp_e_decay)
+        end
     end
 
     return SVector{NV, FT}(unew), is_bad

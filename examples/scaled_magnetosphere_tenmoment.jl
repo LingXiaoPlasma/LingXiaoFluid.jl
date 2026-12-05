@@ -120,7 +120,8 @@ function run_tenmoment_case(case_name::String, p::_MagnetosphereParams)
     Eq = TenMomentEq{2}
     mi_over_me = parse(Float64, get(ENV, "MI_OVER_ME", "25.0"))
     cfl = parse(Float64, get(ENV, "CFL", "0.35"))
-    hyp_decay = parse(Float64, get(ENV, "HYP_DECAY", "0.1"))
+    hyp_decay = parse(Float64, get(ENV, "HYP_DECAY", "0.2"))
+    hyp_e_decay = haskey(ENV, "HYP_E_DECAY") ? parse(Float64, ENV["HYP_E_DECAY"]) : hyp_decay
     beta_pi = parse(Float64, get(ENV, "BETA_POINT_IMPL", "0.5"))
     k0_i_def = case_name == "ten_moment_k0_low" ? "0.2" : "1.0"
     k0_e_def = case_name == "ten_moment_k0_low" ? "1.0" : "5.0"
@@ -148,13 +149,14 @@ function run_tenmoment_case(case_name::String, p::_MagnetosphereParams)
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     )
 
-    grid = _build_magnetosphere_grid(p; n_ghost = 2)
+    grid = _build_magnetosphere_grid(p; n_ghost = 2, body_fix_b = false)
     bc_cfg = _build_magnetosphere_bc(p)
     phys = TenMomentPhysics(
         Eq;
         q_over_m = (1.0, -mi_over_me),
         c_light = p.c_light,
         hyp_decay = hyp_decay,
+        hyp_e_decay = hyp_e_decay,
         beta_point_impl = beta_pi,
         k0 = (k0_i, k0_e),
         nu_iso = (nu_i, nu_e),

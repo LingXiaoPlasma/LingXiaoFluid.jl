@@ -1,3 +1,5 @@
+import MagnetostaticsCore
+
 @testset "MHD Physics: Waves, Shocks, Vortex, Blast/FOFC, Extended Eqs, AMR & I/O" begin
     @testset "1D Circularly Polarized Alfven Wave (All 4 Fluxes)" begin
         ic = AlfvenWaveIC(rho0 = 1.0, p0 = 0.1, bx0 = 1.0, amp = 0.1, wavelength = 1.0)
@@ -332,5 +334,165 @@
         @test compute_ct_divb_all(s_dyn) < 1.0e-13
         step!(s_dyn; dt = 0.01)
         @test compute_ct_divb_all(s_dyn) < 1.0e-13
+    end
+
+    @testset "B0-Split BC_FLOAT & Conducting Body (body_fix_b=false)" begin
+        ldip = MagnetostaticsCore.LineDipole2D(SVector(0.0, -400.0); r_min = 1.6, k = 1.0)
+        gcfg = GridConfig(
+            n_cells = (24, 32, 1),
+            prob_lo = (-36.0, -16.0, -0.5),
+            prob_hi = (-12.0, 16.0, 0.5),
+            is_periodic = (false, false, true),
+            max_grid_size = 32,
+            n_ghost = 2,
+        )
+        grid = FluidGrid(gcfg)
+        bc = BCConfig(xlo = BC_VARY, xhi = BC_FLOAT, ylo = BC_FLOAT, yhi = BC_FLOAT, zlo = BC_PERIODIC, zhi = BC_PERIODIC)
+
+        # MHD with LineDipole2D: uniform B_tot = (0, -1, 0) must stay exact in BC_FLOAT ghosts & corners
+        sw_mhd = SVector{8, Float64}(1.0, 3.5, 0.0, 0.0, 0.0, -1.0, 0.0, 0.5)
+        p_mhd = MhdPhysics(MhdEq; use_b0 = true, b0_field = ldip, solar_wind = sw_mhd)
+        u_sw_mhd = prim_to_cons_state(p_mhd, sw_mhd)
+        vary_mhd = (x, y, z, t) -> begin
+            b0 = ldip(x, y, z)
+            SVector{8, Float64}(
+                u_sw_mhd[1], u_sw_mhd[2], u_sw_mhd[3], u_sw_mhd[4],
+                u_sw_mhd[5] - b0[1], u_sw_mhd[6] - b0[2], u_sw_mhd[7] - b0[3], u_sw_mhd[8],
+            )
+        end
+        s_mhd = FluidSolver(grid, p_mhd; solver_cfg = SolverConfig(flux = FLUX_LINDE, limiter = LIMITER_MC3, cfl = 0.35), bc_cfg = bc, vary_bc_fn = vary_mhd)
+        init_state!(
+            s_mhd, (x, y, z) -> begin
+                b0 = ldip(x, y, z)
+                SVector{8, Float64}(1.0, 3.5, 0.0, 0.0, -b0[1], -1.0 - b0[2], -b0[3], 0.5)
+            end
+        )
+        plo = AMReX.prob_lo(grid, 0)
+        dx = AMReX.cell_size(grid, 0)
+        max_btot_err = 0.0
+        AMReX.each_fab(s_mhd.state_new[1]) do _, _, arr
+            for k in axes(arr, 3), j in axes(arr, 2), i in axes(arr, 1)
+                xc, yc, zc = cell_center(plo, dx, i, j, k)
+                b0 = ldip(xc, yc, zc)
+                err = max(abs(arr[i, j, k, iBx(MhdEq)] + b0[1]), abs(arr[i, j, k, iBy(MhdEq)] + b0[2] + 1.0), abs(arr[i, j, k, iBz(MhdEq)] + b0[3]))
+                err > max_btot_err && (max_btot_err = err)
+            end
+        end
+        @test max_btot_err < 1.0e-12
+        run!(s_mhd; max_steps = 5)
+        max_run_err = 0.0
+        AMReX.each_fab(s_mhd.state_new[1]) do _, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                xc, yc, zc = cell_center(plo, dx, i, j, k)
+                b0 = ldip(xc, yc, zc)
+                err = max(abs(arr[i, j, k, iBx(MhdEq)] + b0[1]), abs(arr[i, j, k, iBy(MhdEq)] + b0[2] + 1.0), abs(arr[i, j, k, iBz(MhdEq)] + b0[3]))
+                err > max_run_err && (max_run_err = err)
+            end
+        end
+        @test max_run_err < 0.01
+
+        # FiveMoment with LineDipole2D: uniform B_tot = (0, -1, 0) preserved across BC_FLOAT + steps
+        Eq5 = FiveMomentEq{2}
+        sw_5m = SVector{18, Float64}(1.0, 3.5, 0.0, 0.0, 0.125, 0.04, 3.5, 0.0, 0.0, 0.375, 0.0, -1.0, 0.0, 0.0, 0.0, 3.5, 0.0, 0.0)
+        p_5m = FiveMomentPhysics(Eq5; q_over_m = (1.0, -25.0), c_light = 16.67, hyp_decay = 0.2, beta_point_impl = 0.5, fixed_state = sw_5m, b0_field = ldip)
+        u_sw_5m = prim_to_cons_state(p_5m, sw_5m)
+        vary_5m = (x, y, z, t) -> begin
+            b0 = ldip(x, y, z)
+            u = MVector{18, Float64}(u_sw_5m)
+            u[iBx(Eq5)] -= b0[1]
+            u[iBy(Eq5)] -= b0[2]
+            u[iBz(Eq5)] -= b0[3]
+            SVector{18, Float64}(u)
+        end
+        s_5m = FluidSolver(grid, p_5m; solver_cfg = SolverConfig(flux = FLUX_LINDE, limiter = LIMITER_MC, cfl = 0.35), bc_cfg = bc, vary_bc_fn = vary_5m)
+        init_state!(
+            s_5m, (x, y, z) -> begin
+                b0 = ldip(x, y, z)
+                SVector{18, Float64}(1.0, 3.5, 0.0, 0.0, 0.125, 0.04, 3.5, 0.0, 0.0, 0.375, -b0[1], -1.0 - b0[2], -b0[3], 0.0, 0.0, 3.5, 0.0, 0.0)
+            end
+        )
+        max_btot_5m = 0.0
+        AMReX.each_fab(s_5m.state_new[1]) do _, _, arr
+            for k in axes(arr, 3), j in axes(arr, 2), i in axes(arr, 1)
+                xc, yc, zc = cell_center(plo, dx, i, j, k)
+                b0 = ldip(xc, yc, zc)
+                err = max(abs(arr[i, j, k, iBx(Eq5)] + b0[1]), abs(arr[i, j, k, iBy(Eq5)] + b0[2] + 1.0), abs(arr[i, j, k, iBz(Eq5)] + b0[3]))
+                err > max_btot_5m && (max_btot_5m = err)
+            end
+        end
+        @test max_btot_5m < 1.0e-12
+        run!(s_5m; max_steps = 5)
+        max_run_5m = 0.0
+        AMReX.each_fab(s_5m.state_new[1]) do _, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                xc, yc, zc = cell_center(plo, dx, i, j, k)
+                b0 = ldip(xc, yc, zc)
+                err = max(abs(arr[i, j, k, iBx(Eq5)] + b0[1]), abs(arr[i, j, k, iBy(Eq5)] + b0[2] + 1.0), abs(arr[i, j, k, iBz(Eq5)] + b0[3]))
+                err > max_run_5m && (max_run_5m = err)
+            end
+        end
+        @test max_run_5m < 0.02
+
+        # Conducting inner body (body_fix_b = false) leaves B1 unclamped and evolving via Faraday's law
+        body_5m = SVector{18, Float64}(0.35, 0.0, 0.0, 0.0, 0.05, 0.014, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        p_body = FiveMomentPhysics(Eq5; q_over_m = (1.0, -25.0), c_light = 10.0, fixed_state = sw_5m, body_state = body_5m)
+        ic_body = (x, y, z) -> SVector{18, Float64}(1.0, 2.0, 0.0, 0.0, 0.2, 0.04, 2.0, 0.0, 0.0, 0.3, 0.2, -1.0, 0.3, 0.1, -0.2, hypot(x, y) > 2.0 ? 3.5 : 0.0, 0.05, -0.04)
+        for fix_b in (false, true)
+            gb = FluidGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (-4.0, -4.0, -0.5), prob_hi = (4.0, 4.0, 0.5), is_periodic = (false, false, true), use_body = true, body_radius = 2.0, body_fix_b = fix_b))
+            sb = FluidSolver(gb, p_body; bc_cfg = BCConfig(xlo = BC_FLOAT, xhi = BC_FLOAT, ylo = BC_FLOAT, yhi = BC_FLOAT, zlo = BC_PERIODIC, zhi = BC_PERIODIC))
+            init_state!(sb, ic_body)
+            checked_body = false
+            AMReX.each_fab(sb.state_new[1]) do mfi, vbx, arr
+                sarr = AMReX.iarray4(gb.cell_status[1], mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    if Bit.is_body(sarr[i, j, k, 1])
+                        checked_body = true
+                        @test arr[i, j, k, iFluidRho(Eq5, 1)] == 0.35
+                        @test arr[i, j, k, iFluidMx(Eq5, 1)] == 0.0
+                        @test arr[i, j, k, iEx(Eq5)] == 0.0
+                        @test arr[i, j, k, iHypB(Eq5)] == 0.0
+                        @test arr[i, j, k, iHypE(Eq5)] == 0.0
+                        if fix_b
+                            @test arr[i, j, k, iBx(Eq5)] == 0.0
+                            @test arr[i, j, k, iBy(Eq5)] == 0.0
+                            @test arr[i, j, k, iBz(Eq5)] == 0.0
+                        else
+                            @test arr[i, j, k, iBx(Eq5)] == 0.2
+                            @test arr[i, j, k, iBy(Eq5)] == -1.0
+                            @test arr[i, j, k, iBz(Eq5)] == 0.3
+                        end
+                    end
+                end
+            end
+            @test checked_body
+
+            step!(sb; dt = 0.01)
+            max_db1_body = 0.0
+            AMReX.each_fab(sb.state_new[1]) do mfi, vbx, arr
+                sarr = AMReX.iarray4(gb.cell_status[1], mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    if Bit.is_body(sarr[i, j, k, 1])
+                        @test arr[i, j, k, iFluidRho(Eq5, 1)] == 0.35
+                        @test arr[i, j, k, iFluidMx(Eq5, 1)] == 0.0
+                        @test arr[i, j, k, iEx(Eq5)] == 0.0
+                        @test arr[i, j, k, iHypB(Eq5)] == 0.0
+                        @test arr[i, j, k, iHypE(Eq5)] == 0.0
+                        if fix_b
+                            @test arr[i, j, k, iBx(Eq5)] == 0.0
+                            @test arr[i, j, k, iBy(Eq5)] == 0.0
+                            @test arr[i, j, k, iBz(Eq5)] == 0.0
+                        else
+                            db = max(abs(arr[i, j, k, iBx(Eq5)] - 0.2), abs(arr[i, j, k, iBy(Eq5)] + 1.0), abs(arr[i, j, k, iBz(Eq5)] - 0.3))
+                            db > max_db1_body && (max_db1_body = db)
+                        end
+                    end
+                end
+            end
+            !fix_b && @test max_db1_body > 1.0e-4
+        end
     end
 end

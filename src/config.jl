@@ -87,6 +87,7 @@ Base.@kwdef struct GridConfig
     use_body::Bool = false
     body_center::NTuple{3, Float64} = (0.0, 0.0, 0.0)
     body_radius::Float64 = 0.0
+    body_fix_b::Bool = true
 end
 
 """
