@@ -10,3 +10,5 @@ IO2/
 plt*/
 chk*/
 tmp_*/
+*.bin
+*.csv
