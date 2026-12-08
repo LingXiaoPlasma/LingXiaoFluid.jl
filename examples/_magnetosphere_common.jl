@@ -2,6 +2,7 @@
 # for the 2D scaled global magnetosphere benchmarks in `LingXiaoFluid.jl/examples/`.
 
 using AMReX
+using LingXiaoBase: ScaledMagnetosphere2DSpec, magnetosphere_sw_taper, shielded_line_dipole_delta_B
 using LingXiaoFluid
 using MagnetostaticsCore: LineDipole2D
 using Printf
@@ -21,32 +22,7 @@ line dipole + `B_imf` for `r <= r1`, and equals `B_imf` identically for `r >= r2
 function _shielded_delta_B(
         x::Real, y::Real, z::Real, m_dip::Real, B_imf_vec::NTuple{3, Float64}, r1::Real, r2::Real,
     )
-    xf = Float64(x)
-    yf = Float64(y)
-    r = hypot(xf, yf)
-    if r <= r1 || r < 1.0e-12
-        return B_imf_vec
-    end
-    r2_inv = 1.0 / (r * r)
-    r4_inv = r2_inv * r2_inv
-    Az = Float64(m_dip) * xf * r2_inv
-    b0x = -2.0 * Float64(m_dip) * xf * yf * r4_inv
-    b0y = Float64(m_dip) * (xf * xf - yf * yf) * r4_inv
-    if r >= r2
-        w = -1.0
-        dg_dr = 0.0
-    else
-        s = (r - r1) / (r2 - r1)
-        g = 1.0 - s^3 * (10.0 - 15.0 * s + 6.0 * s^2)
-        w = g - 1.0
-        dg_dr = -30.0 * s^2 * (1.0 - s)^2 / (r2 - r1)
-    end
-    coeff = Az * dg_dr / r
-    return (
-        B_imf_vec[1] + w * b0x + coeff * yf,
-        B_imf_vec[2] + w * b0y - coeff * xf,
-        B_imf_vec[3],
-    )
+    return shielded_line_dipole_delta_B(x, y, m_dip, B_imf_vec, r1, r2)
 end
 
 struct _MagnetosphereParams{BF}
@@ -102,24 +78,25 @@ function _load_magnetosphere_params(; default_out_dir::String = _DEFAULT_OUT_DIR
     p_i_sw = 0.5 * beta_i
     p_e_sw = 0.5 * beta_e
     p_tot_sw = p_i_sw + p_e_sw
-    u_sw = 3.5
+    spec0 = ScaledMagnetosphere2DSpec()
+    u_sw = spec0.u_sw
     B_imf_vec = (0.0, imf_sign, 0.0)
     E_sw_z = -imf_sign * u_sw
     E_sw_vec = (0.0, 0.0, E_sw_z)
 
-    R_mp_init = parse(Float64, get(ENV, "R_MP", "10.0"))
-    scale = R_mp_init / 10.0
-    R_body = 3.2 * scale
-    R_collar = 5.6 * scale
-    m_dip = 400.0 * scale * scale
-    r_shield_1 = 6.5 * scale
-    r_shield_2 = 17.5 * scale
-    tanh_width = 1.5 * scale
+    R_mp_init = parse(Float64, get(ENV, "R_MP", string(spec0.R_mp_di)))
+    scale = R_mp_init / spec0.R_mp_di
+    R_body = spec0.R_body_di * scale
+    R_collar = spec0.R_collar_di * scale
+    m_dip = spec0.m_dip * scale * scale
+    r_shield_1 = spec0.r_shield_1 * scale
+    r_shield_2 = spec0.r_shield_2 * scale
+    tanh_width = spec0.tanh_width * scale
 
     dx = parse(Float64, get(ENV, "DX", "0.8"))
-    x_lo = parse(Float64, get(ENV, "X_LO", string(-36.0 * scale)))
-    x_hi = parse(Float64, get(ENV, "X_HI", string(44.0 * scale)))
-    y_half = parse(Float64, get(ENV, "Y_HALF", string(32.0 * scale)))
+    x_lo = parse(Float64, get(ENV, "X_LO", string(spec0.x_lo_di * scale)))
+    x_hi = parse(Float64, get(ENV, "X_HI", string(spec0.x_hi_di * scale)))
+    y_half = parse(Float64, get(ENV, "Y_HALF", string(spec0.y_half_di * scale)))
     nx = round(Int, (x_hi - x_lo) / dx)
     ny = round(Int, (2.0 * y_half) / dx)
     y_bc = lowercase(strip(get(ENV, "Y_BC", "open")))
@@ -130,8 +107,8 @@ function _load_magnetosphere_params(; default_out_dir::String = _DEFAULT_OUT_DIR
     diag_every_t = parse(Float64, get(ENV, "DIAG_EVERY_T", "0.36"))
     snap_every_t = parse(Float64, get(ENV, "SNAP_EVERY_T", "0.0"))
     max_steps = parse(Int, get(ENV, "MAX_STEPS", "0"))
-    rho_body_frac = parse(Float64, get(ENV, "RHO_BODY_FRAC", "0.35"))
-    t_body_frac = parse(Float64, get(ENV, "T_BODY_FRAC", "0.5"))
+    rho_body_frac = parse(Float64, get(ENV, "RHO_BODY_FRAC", string(spec0.rho_body_frac)))
+    t_body_frac = parse(Float64, get(ENV, "T_BODY_FRAC", string(spec0.t_body_frac)))
     write_idl = _parse_bool_env("WRITE_IDL", false)
     out_dir = get(ENV, "OUT_DIR", default_out_dir)
     mkpath(out_dir)
@@ -210,7 +187,7 @@ function _build_magnetosphere_bc(p::_MagnetosphereParams)
 end
 
 @inline _sw_taper(p::_MagnetosphereParams, x::Float64, y::Float64) =
-    0.5 * (1.0 + tanh((hypot(x, y) - p.R_mp_init) / p.tanh_width))
+    magnetosphere_sw_taper(x, y, p.R_mp_init, p.tanh_width)
 
 function _extract_level0_2d(solver::FluidSolver, comp::Int)
     grid = solver.grid
