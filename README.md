@@ -1,6 +1,6 @@
 # LingXiaoFluid.jl
 
-Hybrid Julia + C++ AMReX fluid and magnetohydrodynamics (MHD) solver built on [`AMReX.jl`](../AMReX.jl) and mirroring the architecture of [`LingXiaoPIC.jl`](../LingXiaoPIC.jl) and the C++ `FLX` / BATS-R-US algorithms.
+Hybrid Julia + C++ AMReX fluid and magnetohydrodynamics (MHD) solver built on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl) and mirroring the architecture of [`LingXiaoPIC.jl`](../LingXiaoPIC.jl) and the C++ `FLX` / BATS-R-US algorithms.
 
 ## Key Features
 
@@ -19,17 +19,17 @@ Hybrid Julia + C++ AMReX fluid and magnetohydrodynamics (MHD) solver built on [`
 
 ```bash
 julia --project=LingXiaoFluid.jl -e 'using Pkg; Pkg.test()'
-julia --project=LingXiaoFluid.jl -e 'using AMReX; run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=LingXiaoFluid.jl LingXiaoFluid.jl/test/test_mpi.jl`)'
+julia --project=LingXiaoFluid.jl -e 'using AMReX; mpi = getfield(AMReX.jlamrex_jll, Symbol(AMReX.jlamrex_jll.MPIPreferences.binary)); run(`$(mpi.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=LingXiaoFluid.jl LingXiaoFluid.jl/test/test_mpi.jl`)'
 ```
 
 ## NVIDIA GPU Support
 
-`LingXiaoFluid.jl` supports NVIDIA GPUs via `LingXiaoFluidKAExt` (weak dependencies `KernelAbstractions`, `Adapt`, and `Atomix`) when `AMReX.jl` is pointed at a CUDA-enabled AMReX build (`AMReX.set_amrex_prefix!`):
+`LingXiaoFluid.jl` supports NVIDIA GPUs via `LingXiaoFluidKAExt` (weak dependencies `KernelAbstractions`, `Adapt`, and `Atomix`). `AMReX.jl` automatically uses the prebuilt CUDA 13.2 `jlamrex_jll` binary on supported Linux NVIDIA GPUs, or a custom local `libjlamrex` shared library configured via `AMReX.set_jlamrex_lib!`:
 
-1. Configure your GPU environment once (prefer an isolated environment so default CPU workflows remain untouched with `AMReX_jll`):
+1. Optional: if using a custom local `libjlamrex` build instead of the prebuilt `jlamrex_jll` CUDA artifact, configure it once in an isolated environment (writes `LocalPreferences.toml`):
    ```julia
    using AMReX
-   AMReX.set_amrex_prefix!("/path/to/amrex-cuda-install") # restart Julia afterwards
+   AMReX.set_jlamrex_lib!("/path/to/libjlamrex.so") # restart Julia afterwards
    ```
 2. Load `CUDA`, `KernelAbstractions`, `Adapt`, and `Atomix` alongside `LingXiaoFluid`, and disallow scalar GPU indexing:
    ```julia

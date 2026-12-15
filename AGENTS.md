@@ -11,12 +11,12 @@ See [README.md](./README.md) for the overview of `LingXiaoFluid.jl` (AMReX-backe
 - Respect manual user edits to code you wrote; explain concerns and ask before reintroducing modified or deleted code.
 
 # Dependencies and environments
-- Never edit `Manifest.toml` manually. Manage dependencies with `Pkg.add` and `Pkg.rm`; edit [Project.toml](./Project.toml) directly only for `[compat]` (keep `run_hygiene_checks` passing; minimum supported Julia version is `1.11`).
+- Never edit `Manifest.toml` manually. Manage dependencies with `Pkg.add` and `Pkg.rm`; edit [Project.toml](./Project.toml) directly only for `[compat]` (keep `run_hygiene_checks` passing; minimum supported Julia version is `1.13`).
 - Keep test-only packages (`Test`, `LingXiaoTest`) in `[extras]`/`[targets]`.
 
 # Testing, docs, and benchmarks
 - Full single-rank test suite (hygiene/perf, phase1, numerics, scalar AMR, MHD physics, multi-ion/5-moment/implicit, 6-moment, and 10-moment): `julia --project=. -e 'using Pkg; Pkg.test()'`
 - Targeted suites via `test_args` (e.g., `hygiene`, `mhd`, `sixmoment`, `tenmoment`, or `--include-expensive`): `julia --project=. -e 'using Pkg; Pkg.test(; test_args=["hygiene", "mhd"])'`
 - 2- and 4-rank MPI test suite ([test/test_mpi.jl](./test/test_mpi.jl), matching [`.github/workflows/mpi.yml`](./.github/workflows/mpi.yml)):
-  `julia --project=. -e 'using AMReX; run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=. test/test_mpi.jl`)'`
+  `julia --project=. -e 'using AMReX; mpi = getfield(AMReX.jlamrex_jll, Symbol(AMReX.jlamrex_jll.MPIPreferences.binary)); run(`$(mpi.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=. test/test_mpi.jl`)'`
 - Docs ([docs/make.jl](./docs/make.jl)) and benchmarks ([benchmark/benchmarks.jl](./benchmark/benchmarks.jl), [benchmark/compare_cpp_flx.jl](./benchmark/compare_cpp_flx.jl)).

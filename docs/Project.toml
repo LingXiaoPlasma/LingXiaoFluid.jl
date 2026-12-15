@@ -10,4 +10,4 @@ Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 LingXiaoFluid = {path = ".."}
 
 [compat]
-julia = "1.11"
+julia = "1.13"
