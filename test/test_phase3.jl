@@ -183,8 +183,8 @@
     end
 
     @testset "PARAM.in Reader (C++ FLX mag_bench.in Parity)" begin
-        mag_in = "/home/hyzhou/simulation/FLX/tests/benchmark/mag_bench.in"
-        if isfile(mag_in)
+        mag_in = get(ENV, "FLX_MAG_BENCH_IN", "")
+        if !isempty(mag_in) && isfile(mag_in)
             pc = read_param_in(mag_in)
             @test pc.solver_cfg.flux == FLUX_LINDE
             @test pc.solver_cfg.limiter == LIMITER_MC3
