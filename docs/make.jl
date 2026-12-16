@@ -11,10 +11,10 @@ try
     makedocs(;
         modules = [LingXiaoFluid],
         authors = "Hongyang Zhou <hyzhou@umich.edu>",
-        repo = Remotes.GitHub("henry2004y", "LingXiaoFluid.jl"),
+        repo = Remotes.GitHub("LingXiaoPlasma", "LingXiaoFluid.jl"),
         sitename = "LingXiaoFluid.jl",
         format = DocumenterVitepress.MarkdownVitepress(
-            repo = "github.com/henry2004y/LingXiaoFluid.jl",
+            repo = "github.com/LingXiaoPlasma/LingXiaoFluid.jl",
             devbranch = "main",
             devurl = "dev",
             build_vitepress = get(ENV, "BUILD_VITEPRESS", "true") == "true",
