@@ -143,16 +143,17 @@ function _ground_mag_level_serial(
         inv_dx::NTuple{3, Float64}, active::NTuple{3, Bool},
         station_xyz::NTuple{3, Float64}, rmin2::Float64, inv4pi_dV::Float64, ::Type{Eq},
     )::NTuple{3, Float64} where {Eq}
-    sbx = 0.0; sby = 0.0; sbz = 0.0
+    acc = Ref((0.0, 0.0, 0.0))
     AMReX.each_fab(u_mf) do mfi, vbx, u_arr
         rx, ry, rz = AMReX.bounds(vbx)
         cs_arr = AMReX.iarray4(cs_mf, mfi)
         fx, fy, fz = _ground_mag_fab(
             u_arr, cs_arr, rx, ry, rz, plo, dx, inv_dx, active, station_xyz, rmin2, inv4pi_dV, Eq,
         )
-        sbx += fx; sby += fy; sbz += fz
+        s = acc[]
+        acc[] = (s[1] + fx, s[2] + fy, s[3] + fz)
     end
-    return (sbx, sby, sbz)
+    return acc[]
 end
 
 @noinline function _ground_mag_level_threaded(

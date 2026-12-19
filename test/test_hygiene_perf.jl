@@ -136,7 +136,12 @@ end
         @test _count_warntype_boxes(LingXiaoFluid._update_cells_level_typed!, (typeof(ssi), Int, Float64, StageInfo, Val{(true, true, false)})) == 0
         @test _count_warntype_boxes(LingXiaoFluid._update_cells_run_threaded!, (Vector{LingXiaoFluid._TileEntry}, Vector{Int}, Int, AMReX.JlMultiFabAllocated, AMReX.JliMultiFabAllocated, AMReX.JlMultiFabAllocated, AMReX.JlMultiFabAllocated, AMReX.JlMultiFabAllocated, NTuple{3, Float64}, NTuple{3, Float64}, NTuple{3, Float64}, Val{(true, true, false)}, Float64, Float64, StageInfo, typeof(ssi.phys), Val{8}, Val{9}, Val{12})) == 0
         @test _count_warntype_boxes(compute_ground_mag, (typeof(ssi), NTuple{3, Float64})) == 0
+        @test _count_warntype_boxes(LingXiaoFluid._ground_mag_level_serial, (AMReX.JlMultiFabAllocated, AMReX.JliMultiFabAllocated, NTuple{3, Float64}, NTuple{3, Float64}, NTuple{3, Float64}, NTuple{3, Bool}, NTuple{3, Float64}, Float64, Float64, Type{MhdEq})) == 0
         @test _count_warntype_boxes(LingXiaoFluid._ground_mag_level_threaded, (Vector{LingXiaoFluid._TileEntry}, AMReX.JlMultiFabAllocated, AMReX.JliMultiFabAllocated, NTuple{3, Float64}, NTuple{3, Float64}, NTuple{3, Float64}, NTuple{3, Bool}, NTuple{3, Float64}, Float64, Float64, Type{MhdEq})) == 0
+        @test _count_warntype_boxes(compute_ct_divb, (typeof(ssi), Int)) == 0
+        @test _count_warntype_boxes(LingXiaoFluid._build_part_implicit_masks, (typeof(simp), Float64)) == 0
+        @test _count_warntype_boxes(advance_subcycled!, (typeof(ssi), Int, Float64, Float64)) == 0
+        @test _count_warntype_boxes(LingXiaoFluid.add_hall_resistive_fluxes_level!, (typeof(ssi), Int)) == 0
     end
 
     # 5. Compact nface_comp layout & type stability

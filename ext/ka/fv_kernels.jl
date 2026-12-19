@@ -132,6 +132,7 @@ end
         @Const(cfl::FT),
         @Const(stage::LF.StageInfo),
         phys,
+        decay,
         @Const(body_fix_b::Bool),
         @Const(iblo::Int),
         @Const(ibhi::Int),
@@ -173,48 +174,75 @@ end
             uc = @inbounds LF._load_svec(u_arr, i, j, k, Val(NV))
 
             z_face = zero(SVector{NFC, FT})
-            fx_lo = ax1 ? @inbounds(LF._load_svec(fx_arr, i, j, k, Val(NFC))) : z_face
-            fx_hi = ax1 ? @inbounds(LF._load_svec(fx_arr, i + 1, j, k, Val(NFC))) : z_face
-            fy_lo = ax2 ? @inbounds(LF._load_svec(fy_arr, i, j, k, Val(NFC))) : z_face
-            fy_hi = ax2 ? @inbounds(LF._load_svec(fy_arr, i, j + 1, k, Val(NFC))) : z_face
-            fz_lo = ax3 ? @inbounds(LF._load_svec(fz_arr, i, j, k, Val(NFC))) : z_face
-            fz_hi = ax3 ? @inbounds(LF._load_svec(fz_arr, i, j, k + 1, Val(NFC))) : z_face
-
-            R = SVector{NF, FT}(
-                ntuple(
-                    n -> -(@inbounds(fx_hi[n]) - @inbounds(fx_lo[n])) * ix -
-                        (@inbounds(fy_hi[n]) - @inbounds(fy_lo[n])) * iy -
-                        (@inbounds(fz_hi[n]) - @inbounds(fz_lo[n])) * iz,
-                    Val(NF),
-                )
-            )
-
-            dt_cell = dt
-            if !stage.is_time_accurate
-                icm = LF.icmax(phys)
-                inv_dt_loc = zero(FT)
-                ax1 && (inv_dt_loc += max(@inbounds(fx_lo[icm]), @inbounds(fx_hi[icm])) * ix)
-                ax2 && (inv_dt_loc += max(@inbounds(fy_lo[icm]), @inbounds(fy_hi[icm])) * iy)
-                ax3 && (inv_dt_loc += max(@inbounds(fz_lo[icm]), @inbounds(fz_hi[icm])) * iz)
-                dt_cell = inv_dt_loc > z0 ? (cfl / inv_dt_loc) : dt
-                if stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1
-                    dt_cell *= FT(0.5)
-                end
-            end
-
             phys_cell = if b0_entries !== nothing
                 b0_arr = @inbounds b0_entries[fab_idx].arr
                 _with_b0_field(phys, _PreTabB0(@inbounds (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])))
             else
                 phys
             end
-
             xyz = LF.cell_center(plo, dx, i, j, k)
-            u_new, is_bad = LF.update_cell(
-                phys_cell, u0, uc, R,
-                (fx_lo, fy_lo, fz_lo), (fx_hi, fy_hi, fz_hi),
-                inv_dx_eff, xyz, dt_cell, stage,
-            )
+
+            u_new, is_bad = if LF.needs_face_aux(phys)
+                fx_lo = ax1 ? @inbounds(LF._load_svec(fx_arr, i, j, k, Val(NFC))) : z_face
+                fx_hi = ax1 ? @inbounds(LF._load_svec(fx_arr, i + 1, j, k, Val(NFC))) : z_face
+                fy_lo = ax2 ? @inbounds(LF._load_svec(fy_arr, i, j, k, Val(NFC))) : z_face
+                fy_hi = ax2 ? @inbounds(LF._load_svec(fy_arr, i, j + 1, k, Val(NFC))) : z_face
+                fz_lo = ax3 ? @inbounds(LF._load_svec(fz_arr, i, j, k, Val(NFC))) : z_face
+                fz_hi = ax3 ? @inbounds(LF._load_svec(fz_arr, i, j, k + 1, Val(NFC))) : z_face
+
+                R = SVector{NF, FT}(
+                    ntuple(
+                        n -> -(@inbounds(fx_hi[n]) - @inbounds(fx_lo[n])) * ix -
+                            (@inbounds(fy_hi[n]) - @inbounds(fy_lo[n])) * iy -
+                            (@inbounds(fz_hi[n]) - @inbounds(fz_lo[n])) * iz,
+                        Val(NF),
+                    )
+                )
+
+                dt_cell = dt
+                if !stage.is_time_accurate
+                    icm = LF.icmax(phys)
+                    inv_dt_loc = zero(FT)
+                    ax1 && (inv_dt_loc += max(@inbounds(fx_lo[icm]), @inbounds(fx_hi[icm])) * ix)
+                    ax2 && (inv_dt_loc += max(@inbounds(fy_lo[icm]), @inbounds(fy_hi[icm])) * iy)
+                    ax3 && (inv_dt_loc += max(@inbounds(fz_lo[icm]), @inbounds(fz_hi[icm])) * iz)
+                    dt_cell = inv_dt_loc > z0 ? (cfl / inv_dt_loc) : dt
+                    if stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1
+                        dt_cell *= FT(0.5)
+                    end
+                end
+
+                decay === nothing ?
+                    LF.update_cell(phys_cell, u0, uc, R, (fx_lo, fy_lo, fz_lo), (fx_hi, fy_hi, fz_hi), inv_dx_eff, xyz, dt_cell, stage) :
+                    LF.update_cell(phys_cell, u0, uc, R, (fx_lo, fy_lo, fz_lo), (fx_hi, fy_hi, fz_hi), inv_dx_eff, xyz, dt_cell, stage, decay)
+            else
+                R = SVector{NF, FT}(
+                    ntuple(
+                        n -> -(ax1 ? (@inbounds(fx_arr[i + 1, j, k, n]) - @inbounds(fx_arr[i, j, k, n])) * ix : z0) -
+                            (ax2 ? (@inbounds(fy_arr[i, j + 1, k, n]) - @inbounds(fy_arr[i, j, k, n])) * iy : z0) -
+                            (ax3 ? (@inbounds(fz_arr[i, j, k + 1, n]) - @inbounds(fz_arr[i, j, k, n])) * iz : z0),
+                        Val(NF),
+                    ),
+                )
+
+                dt_cell = dt
+                if !stage.is_time_accurate
+                    icm = LF.icmax(phys)
+                    inv_dt_loc = zero(FT)
+                    ax1 && (inv_dt_loc += max(@inbounds(fx_arr[i, j, k, icm]), @inbounds(fx_arr[i + 1, j, k, icm])) * ix)
+                    ax2 && (inv_dt_loc += max(@inbounds(fy_arr[i, j, k, icm]), @inbounds(fy_arr[i, j + 1, k, icm])) * iy)
+                    ax3 && (inv_dt_loc += max(@inbounds(fz_arr[i, j, k, icm]), @inbounds(fz_arr[i, j, k + 1, icm])) * iz)
+                    dt_cell = inv_dt_loc > z0 ? (cfl / inv_dt_loc) : dt
+                    if stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1
+                        dt_cell *= FT(0.5)
+                    end
+                end
+
+                z3 = (z_face, z_face, z_face)
+                decay === nothing ?
+                    LF.update_cell(phys_cell, u0, uc, R, z3, z3, inv_dx_eff, xyz, dt_cell, stage) :
+                    LF.update_cell(phys_cell, u0, uc, R, z3, z3, inv_dx_eff, xyz, dt_cell, stage, decay)
+            end
             @inbounds for n in 1:NV
                 u_arr[i, j, k, n] = u_new[n]
             end
@@ -268,11 +296,12 @@ function _launch_update_cells!(
     end
     mzf = mz * n_fabs
     wg = _choose_wg(mx, my, mzf; max_threads = 128)
+    decay = LF._stage_decay_factors(phys, dt_stage, stage)
     _fv_update_cells_kernel!(backend)(
         u0_desc.entries, u_desc.entries, cs_desc.entries,
         fx_desc.entries, fy_desc.entries, fz_desc.entries,
         b0_entries, d_nbad, check_bad, mz,
-        plo, dx, inv_dx, dt_stage, cfl, stage, phys,
+        plo, dx, inv_dx, dt_stage, cfl, stage, phys, decay,
         body_fix_b, iblo, ibhi,
         vad, vnv, vnf, vnfc;
         ndrange = (mx, my, mzf), workgroupsize = wg,

@@ -7,13 +7,13 @@ struct _BiluFabData
     mask::Array{Bool, 3}
     active_dof::Array{Int, 3}
     n_active::Int
-    d_inv::Vector{Matrix{Float64}}
-    lx::Vector{Matrix{Float64}}
-    ly::Vector{Matrix{Float64}}
-    lz::Vector{Matrix{Float64}}
-    ux::Vector{Matrix{Float64}}
-    uy::Vector{Matrix{Float64}}
-    uz::Vector{Matrix{Float64}}
+    d_inv::Array{Float64, 3}
+    lx::Array{Float64, 3}
+    ly::Array{Float64, 3}
+    lz::Array{Float64, 3}
+    ux::Array{Float64, 3}
+    uy::Array{Float64, 3}
+    uz::Array{Float64, 3}
 end
 
 function _count_masked_cells(cs_mf::AMReX.JliMultiFab, mask_mf::AMReX.JliMultiFab)::Int
@@ -72,8 +72,8 @@ function _build_part_implicit_masks(solver::FluidSolver{Eq}, dt::Float64) where 
     phys = solver.phys
 
     mask_mfs = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    n_impl_local = 0
-    n_total_local = 0
+    n_impl_ref = Ref(0)
+    n_total_ref = Ref(0)
 
     for lev in 0:(nlev - 1)
         m_mf = allocate_cell_imf(grid, lev, 1, 0; init_val = Int32(0))
@@ -87,9 +87,11 @@ function _build_part_implicit_masks(solver::FluidSolver{Eq}, dt::Float64) where 
             u_arr = AMReX.array4(u_mf, mfi)
             cs_arr = AMReX.iarray4(cs_mf, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
+            ni = 0
+            nt = 0
             @inbounds for k in rz, j in ry, i in rx
                 Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
-                n_total_local += 1
+                nt += 1
                 is_imp = if !use_part
                     true
                 elseif imp_fn !== nothing
@@ -101,15 +103,17 @@ function _build_part_implicit_masks(solver::FluidSolver{Eq}, dt::Float64) where 
                 end
                 if is_imp
                     m_arr[i, j, k, 1] = Int32(1)
-                    n_impl_local += 1
+                    ni += 1
                 end
             end
+            n_impl_ref[] += ni
+            n_total_ref[] += nt
         end
         mask_mfs[lev + 1] = m_mf
     end
 
-    n_impl_global = Int(AMReX.parallel_reduce_sum_long(Int64(n_impl_local)))
-    n_total_global = Int(AMReX.parallel_reduce_sum_long(Int64(n_total_local)))
+    n_impl_global = Int(AMReX.parallel_reduce_sum_long(Int64(n_impl_ref[])))
+    n_total_global = Int(AMReX.parallel_reduce_sum_long(Int64(n_total_ref[])))
     return mask_mfs, n_impl_global, n_total_global
 end
 
@@ -315,13 +319,16 @@ function _build_bilu0_preconditioner(
             end
 
             cnt == 0 && return
-            d_blk = [Matrix{Float64}(I, nv, nv) for _ in 1:cnt]
-            lx = [zeros(Float64, nv, nv) for _ in 1:cnt]
-            ly = [zeros(Float64, nv, nv) for _ in 1:cnt]
-            lz = [zeros(Float64, nv, nv) for _ in 1:cnt]
-            ux = [zeros(Float64, nv, nv) for _ in 1:cnt]
-            uy = [zeros(Float64, nv, nv) for _ in 1:cnt]
-            uz = [zeros(Float64, nv, nv) for _ in 1:cnt]
+            d_blk = zeros(Float64, nv, nv, cnt)
+            @inbounds for p in 1:cnt, c in 1:nv
+                d_blk[c, c, p] = 1.0
+            end
+            lx = zeros(Float64, nv, nv, cnt)
+            ly = zeros(Float64, nv, nv, cnt)
+            lz = zeros(Float64, nv, nv, cnt)
+            ux = zeros(Float64, nv, nv, cnt)
+            uy = zeros(Float64, nv, nv, cnt)
+            uz = zeros(Float64, nv, nv, cnt)
 
             # Assemble 1st-order Rusanov block 7-point Jacobian I - eff_dt * dR/dU
             for kz in 1:nz, jy in 1:ny, ix in 1:nx
@@ -337,12 +344,16 @@ function _build_bilu0_preconditioner(
                     b0 = has_b0(phys) ? eval_b0(phys, xc + 0.5 * dx[1], yc, zc) : (0.0, 0.0, 0.0)
                     _face_flux_jacobian!(JL, JR, phys, Eq, uL, uR, Val(1), b0)
                     sc = eff_dt * inv_dx[1]
-                    @inbounds d_blk[p] .+= sc .* JL
+                    @inbounds for c in 1:nv, r in 1:nv
+                        d_blk[r, c, p] += sc * JL[r, c]
+                    end
                     q = ix < nx ? active_dof[ix + 1, jy, kz] : 0
                     if q > 0
-                        @inbounds ux[p] .+= sc .* JR
-                        @inbounds lx[q] .-= sc .* JL
-                        @inbounds d_blk[q] .-= sc .* JR
+                        @inbounds for c in 1:nv, r in 1:nv
+                            ux[r, c, p] += sc * JR[r, c]
+                            lx[r, c, q] -= sc * JL[r, c]
+                            d_blk[r, c, q] -= sc * JR[r, c]
+                        end
                     end
                 end
                 # Boundary -x face when ix == 1
@@ -351,7 +362,10 @@ function _build_bilu0_preconditioner(
                     xc, yc, zc = cell_center(plo, dx, i, j, k)
                     b0 = has_b0(phys) ? eval_b0(phys, xc - 0.5 * dx[1], yc, zc) : (0.0, 0.0, 0.0)
                     _face_flux_jacobian!(JL, JR, phys, Eq, uLm, uL, Val(1), b0)
-                    @inbounds d_blk[p] .-= (eff_dt * inv_dx[1]) .* JR
+                    sc = eff_dt * inv_dx[1]
+                    @inbounds for c in 1:nv, r in 1:nv
+                        d_blk[r, c, p] -= sc * JR[r, c]
+                    end
                 end
 
                 # +y face
@@ -361,12 +375,16 @@ function _build_bilu0_preconditioner(
                     b0 = has_b0(phys) ? eval_b0(phys, xc, yc + 0.5 * dx[2], zc) : (0.0, 0.0, 0.0)
                     _face_flux_jacobian!(JL, JR, phys, Eq, uL, uR, Val(2), b0)
                     sc = eff_dt * inv_dx[2]
-                    @inbounds d_blk[p] .+= sc .* JL
+                    @inbounds for c in 1:nv, r in 1:nv
+                        d_blk[r, c, p] += sc * JL[r, c]
+                    end
                     q = jy < ny ? active_dof[ix, jy + 1, kz] : 0
                     if q > 0
-                        @inbounds uy[p] .+= sc .* JR
-                        @inbounds ly[q] .-= sc .* JL
-                        @inbounds d_blk[q] .-= sc .* JR
+                        @inbounds for c in 1:nv, r in 1:nv
+                            uy[r, c, p] += sc * JR[r, c]
+                            ly[r, c, q] -= sc * JL[r, c]
+                            d_blk[r, c, q] -= sc * JR[r, c]
+                        end
                     end
                 end
                 if active[2] && jy == 1
@@ -374,7 +392,10 @@ function _build_bilu0_preconditioner(
                     xc, yc, zc = cell_center(plo, dx, i, j, k)
                     b0 = has_b0(phys) ? eval_b0(phys, xc, yc - 0.5 * dx[2], zc) : (0.0, 0.0, 0.0)
                     _face_flux_jacobian!(JL, JR, phys, Eq, uLm, uL, Val(2), b0)
-                    @inbounds d_blk[p] .-= (eff_dt * inv_dx[2]) .* JR
+                    sc = eff_dt * inv_dx[2]
+                    @inbounds for c in 1:nv, r in 1:nv
+                        d_blk[r, c, p] -= sc * JR[r, c]
+                    end
                 end
 
                 # +z face
@@ -384,12 +405,16 @@ function _build_bilu0_preconditioner(
                     b0 = has_b0(phys) ? eval_b0(phys, xc, yc, zc + 0.5 * dx[3]) : (0.0, 0.0, 0.0)
                     _face_flux_jacobian!(JL, JR, phys, Eq, uL, uR, Val(3), b0)
                     sc = eff_dt * inv_dx[3]
-                    @inbounds d_blk[p] .+= sc .* JL
+                    @inbounds for c in 1:nv, r in 1:nv
+                        d_blk[r, c, p] += sc * JL[r, c]
+                    end
                     q = kz < nz ? active_dof[ix, jy, kz + 1] : 0
                     if q > 0
-                        @inbounds uz[p] .+= sc .* JR
-                        @inbounds lz[q] .-= sc .* JL
-                        @inbounds d_blk[q] .-= sc .* JR
+                        @inbounds for c in 1:nv, r in 1:nv
+                            uz[r, c, p] += sc * JR[r, c]
+                            lz[r, c, q] -= sc * JL[r, c]
+                            d_blk[r, c, q] -= sc * JR[r, c]
+                        end
                     end
                 end
                 if active[3] && kz == 1
@@ -397,7 +422,10 @@ function _build_bilu0_preconditioner(
                     xc, yc, zc = cell_center(plo, dx, i, j, k)
                     b0 = has_b0(phys) ? eval_b0(phys, xc, yc, zc - 0.5 * dx[3]) : (0.0, 0.0, 0.0)
                     _face_flux_jacobian!(JL, JR, phys, Eq, uLm, uL, Val(3), b0)
-                    @inbounds d_blk[p] .-= (eff_dt * inv_dx[3]) .* JR
+                    sc = eff_dt * inv_dx[3]
+                    @inbounds for c in 1:nv, r in 1:nv
+                        d_blk[r, c, p] -= sc * JR[r, c]
+                    end
                 end
             end
 
@@ -405,39 +433,45 @@ function _build_bilu0_preconditioner(
             for kz in 1:nz, jy in 1:ny, ix in 1:nx
                 p = active_dof[ix, jy, kz]
                 p == 0 && continue
-                dp = d_blk[p]
+                dp = @view d_blk[:, :, p]
                 if ix > 1
                     mx = active_dof[ix - 1, jy, kz]
                     if mx > 0
-                        mul!(tmp, lx[p], d_blk[mx])
-                        copyto!(lx[p], tmp)
-                        mul!(tmp, lx[p], ux[mx])
+                        lxp = @view lx[:, :, p]
+                        mul!(tmp, lxp, @view d_blk[:, :, mx])
+                        copyto!(lxp, tmp)
+                        mul!(tmp, lxp, @view ux[:, :, mx])
                         dp .-= tmp
                     end
                 end
                 if jy > 1
                     my = active_dof[ix, jy - 1, kz]
                     if my > 0
-                        mul!(tmp, ly[p], d_blk[my])
-                        copyto!(ly[p], tmp)
-                        mul!(tmp, ly[p], uy[my])
+                        lyp = @view ly[:, :, p]
+                        mul!(tmp, lyp, @view d_blk[:, :, my])
+                        copyto!(lyp, tmp)
+                        mul!(tmp, lyp, @view uy[:, :, my])
                         dp .-= tmp
                     end
                 end
                 if kz > 1
                     mz = active_dof[ix, jy, kz - 1]
                     if mz > 0
-                        mul!(tmp, lz[p], d_blk[mz])
-                        copyto!(lz[p], tmp)
-                        mul!(tmp, lz[p], uz[mz])
+                        lzp = @view lz[:, :, p]
+                        mul!(tmp, lzp, @view d_blk[:, :, mz])
+                        copyto!(lzp, tmp)
+                        mul!(tmp, lzp, @view uz[:, :, mz])
                         dp .-= tmp
                     end
                 end
                 F = lu(dp; check = false)
                 if issuccess(F)
-                    d_blk[p] = inv(F)
+                    copyto!(dp, inv(F))
                 else
-                    d_blk[p] = Matrix{Float64}(I, nv, nv)
+                    fill!(dp, 0.0)
+                    @inbounds for c in 1:nv
+                        dp[c, c] = 1.0
+                    end
                 end
             end
 
@@ -474,11 +508,10 @@ function _apply_bilu0!(
                 mx = fb.active_dof[ix - 1, jy, kz]
                 if mx > 0
                     mbase = (mx - 1) * nv
-                    lx = fb.lx[p]
                     for r in 1:nv
                         s = 0.0
                         for c in 1:nv
-                            s += lx[r, c] * zbuf[mbase + c]
+                            s += fb.lx[r, c, p] * zbuf[mbase + c]
                         end
                         tmp1[r] -= s
                     end
@@ -488,11 +521,10 @@ function _apply_bilu0!(
                 my = fb.active_dof[ix, jy - 1, kz]
                 if my > 0
                     mbase = (my - 1) * nv
-                    ly = fb.ly[p]
                     for r in 1:nv
                         s = 0.0
                         for c in 1:nv
-                            s += ly[r, c] * zbuf[mbase + c]
+                            s += fb.ly[r, c, p] * zbuf[mbase + c]
                         end
                         tmp1[r] -= s
                     end
@@ -502,11 +534,10 @@ function _apply_bilu0!(
                 mz = fb.active_dof[ix, jy, kz - 1]
                 if mz > 0
                     mbase = (mz - 1) * nv
-                    lz = fb.lz[p]
                     for r in 1:nv
                         s = 0.0
                         for c in 1:nv
-                            s += lz[r, c] * zbuf[mbase + c]
+                            s += fb.lz[r, c, p] * zbuf[mbase + c]
                         end
                         tmp1[r] -= s
                     end
@@ -529,11 +560,10 @@ function _apply_bilu0!(
                 px = fb.active_dof[ix + 1, jy, kz]
                 if px > 0
                     p2base = offset + (px - 1) * nv
-                    ux = fb.ux[p]
                     for r in 1:nv
                         s = 0.0
                         for c in 1:nv
-                            s += ux[r, c] * ydata[p2base + c]
+                            s += fb.ux[r, c, p] * ydata[p2base + c]
                         end
                         tmp1[r] -= s
                     end
@@ -543,11 +573,10 @@ function _apply_bilu0!(
                 py = fb.active_dof[ix, jy + 1, kz]
                 if py > 0
                     p2base = offset + (py - 1) * nv
-                    uy = fb.uy[p]
                     for r in 1:nv
                         s = 0.0
                         for c in 1:nv
-                            s += uy[r, c] * ydata[p2base + c]
+                            s += fb.uy[r, c, p] * ydata[p2base + c]
                         end
                         tmp1[r] -= s
                     end
@@ -557,18 +586,22 @@ function _apply_bilu0!(
                 pz = fb.active_dof[ix, jy, kz + 1]
                 if pz > 0
                     p2base = offset + (pz - 1) * nv
-                    uz = fb.uz[p]
                     for r in 1:nv
                         s = 0.0
                         for c in 1:nv
-                            s += uz[r, c] * ydata[p2base + c]
+                            s += fb.uz[r, c, p] * ydata[p2base + c]
                         end
                         tmp1[r] -= s
                     end
                 end
             end
-            dinv = fb.d_inv[p]
-            mul!(tmp2, dinv, tmp1)
+            for r in 1:nv
+                s = 0.0
+                for c in 1:nv
+                    s += fb.d_inv[r, c, p] * tmp1[c]
+                end
+                tmp2[r] = s
+            end
             for c in 1:nv
                 ydata[offset + pbase + c] = tmp2[c]
             end
@@ -708,7 +741,9 @@ function advance_implicit!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
         dt_probe = 1.0e-5
         stage1 = StageInfo(1, 1, true, true)
         u_probe = MPIDistVector(zeros(Float64, n_dof))
-        u_restore_tmp = [allocate_cell_mf(solver.grid, l, nv, ng) for l in 0:(nlev - 1)]
+        u_restore_tmp = is_partial ?
+            [allocate_cell_mf(solver.grid, l, nv, ng) for l in 0:(nlev - 1)] :
+            AMReX.JlMultiFabAllocated[]
 
         function eval_rhs!(rhs_out::AbstractVector{Float64}, u_vec::AbstractVector{Float64})
             unpack_state!(solver.state_new, u_vec)

@@ -5,9 +5,9 @@ using IonosphereElectrodynamics: AbstractIonosphereFieldModel, DipoleFieldModel,
     eval_B0, eval_ionosphere_u_exb, ionosphere_field_view, map_fac_sample_point, solve_ionosphere!
 using LingXiaoBase: Bit
 using LingXiaoFluid: LingXiaoFluid, AbstractPhysics, FluidGrid, FluidIonosphereCoupler,
-    FluidSolver, _TileEntry, _body_prim_state, _each_fab, _is_gpu_mf, _set_body_velocity_state,
-    _trilin_curl_b1, _trilin_scalar, cell_center, eval_b0, has_b0, iBx, iBy, iBz, n_levels,
-    nvar, use_b
+    FluidSolver, _TileEntry, _body_b_bounds, _body_prim_state, _each_fab, _is_gpu_mf,
+    _set_body_velocity_state, _trilin_curl_b1, _trilin_scalar, cell_center, eval_b0, has_b0,
+    iBx, iBy, iBz, n_levels, nvar, use_b
 using StaticArrays: SVector
 
 const LF = LingXiaoFluid
@@ -212,6 +212,68 @@ function LF.update_ionosphere!(
     return ok
 end
 
+@inline function _ensure_iono_bc_cache!(
+        coupler::FluidIonosphereCoupler,
+        cs_host,
+        grid::FluidGrid,
+        lev::Int,
+        phys::AbstractPhysics,
+    )
+    nlev = n_levels(grid)
+    l = lev + 1
+    if length(coupler.bc_cache_valid) != nlev
+        coupler.bc_cache_valid = falses(nlev)
+        resize!(coupler.bc_cache_vel, nlev)
+        for idx in 1:nlev
+            coupler.bc_cache_vel[idx] = Tuple{Int, Int, Int, SVector{3, Float64}}[]
+        end
+    end
+    if coupler.bc_cache_step != coupler.last_solve_step || coupler.bc_cache_time != coupler.last_solve_time
+        fill!(coupler.bc_cache_valid, false)
+        coupler.bc_cache_step = coupler.last_solve_step
+        coupler.bc_cache_time = coupler.last_solve_time
+    end
+    coupler.bc_cache_valid[l] && return coupler.bc_cache_vel[l]
+
+    plo = AMReX.prob_lo(grid, lev)
+    dx = AMReX.cell_size(grid, lev)
+    iview = ionosphere_field_view(coupler.solver)
+    fm = coupler.field_model
+    has_b = has_b0(phys)
+    u_scl = coupler.u_scale
+    u_max = coupler.u_max
+    cache = coupler.bc_cache_vel[l]
+    empty!(cache)
+    AMReX.each_fab(cs_host; tiling = false) do _, _, sarr
+        ax, ay, az = axes(sarr, 1), axes(sarr, 2), axes(sarr, 3)
+        @inbounds for k in az, j in ay, i in ax
+            if Bit.is_body(sarr[i, j, k, 1])
+                xc, yc, zc = cell_center(plo, dx, i, j, k)
+                pos = SVector{3, Float64}(xc, yc, zc)
+                b0 = has_b ? SVector{3, Float64}(eval_b0(phys, xc, yc, zc)) : eval_B0(fm, pos)
+                u_exb = eval_ionosphere_u_exb(iview, pos, b0; u_max = u_max, field_model = fm)
+                u_code = SVector{3, Float64}(u_scl * u_exb[1], u_scl * u_exb[2], u_scl * u_exb[3])
+                push!(cache, (i, j, k, u_code))
+            end
+        end
+    end
+    coupler.bc_cache_valid[l] = true
+    return cache
+end
+
+@inline function _write_body_state_skip_b!(
+        arr, i::Int, j::Int, k::Int, u_cons::SVector{NV, Float64},
+        fix_b::Bool, iblo::Int, ibhi::Int,
+    ) where {NV}
+    @inbounds for n in 1:NV
+        if !fix_b && iblo <= n <= ibhi
+            continue
+        end
+        arr[i, j, k, n] = u_cons[n]
+    end
+    return nothing
+end
+
 function LF.apply_ionosphere_body_bc!(
         mf::AMReX.JlMultiFab,
         grid::FluidGrid,
@@ -223,35 +285,23 @@ function LF.apply_ionosphere_body_bc!(
     ) where {Eq}
     grid.config.use_body || return nothing
     cs = grid.cell_status[lev + 1]
-    nv = nvar(Eq)
-    plo = AMReX.prob_lo(grid, lev)
-    dx = AMReX.cell_size(grid, lev)
-    iview = ionosphere_field_view(coupler.solver)
-    fm = coupler.field_model
-    has_b = has_b0(phys)
     body_w = _body_prim_state(phys)
-    u_scl = coupler.u_scale
-    u_max = coupler.u_max
+    fix_b = grid.config.body_fix_b
+    iblo, ibhi = _body_b_bounds(Eq)
 
     if grid.is_gpu
         mf_h = AMReX.pinned_multifab(mf)
         cs_h = AMReX.pinned_imultifab(cs)
         AMReX.copy_mf_to_host!(mf_h, mf; nghost = -1)
         AMReX.copy_mf_to_host!(cs_h, cs; nghost = -1)
-        AMReX.each_fab(mf_h; tiling = false) do mfi, _, arr
-            sarr = AMReX.iarray4(cs_h, mfi)
+        cache = _ensure_iono_bc_cache!(coupler, cs_h, grid, lev, phys)
+        isempty(cache) && return nothing
+        AMReX.each_fab(mf_h; tiling = false) do _, _, arr
             ax, ay, az = axes(arr, 1), axes(arr, 2), axes(arr, 3)
-            @inbounds for k in az, j in ay, i in ax
-                if Bit.is_body(sarr[i, j, k, 1])
-                    xc, yc, zc = cell_center(plo, dx, i, j, k)
-                    pos = SVector{3, Float64}(xc, yc, zc)
-                    b0 = has_b ? SVector{3, Float64}(eval_b0(phys, xc, yc, zc)) : eval_B0(fm, pos)
-                    u_exb = eval_ionosphere_u_exb(iview, pos, b0; u_max = u_max, field_model = fm)
-                    u_code = SVector{3, Float64}(u_scl * u_exb[1], u_scl * u_exb[2], u_scl * u_exb[3])
+            @inbounds for (i, j, k, u_code) in cache
+                if (i in ax) && (j in ay) && (k in az)
                     u_cons = _set_body_velocity_state(phys, body_w, u_code)
-                    for n in 1:nv
-                        arr[i, j, k, n] = u_cons[n]
-                    end
+                    _write_body_state_skip_b!(arr, i, j, k, u_cons, fix_b, iblo, ibhi)
                 end
             end
         end
@@ -259,20 +309,14 @@ function LF.apply_ionosphere_body_bc!(
         return nothing
     end
 
-    _each_fab(mf, use_threading, tile_buf; allow_tiling = false) do mfi, _, arr
-        sarr = AMReX.iarray4(cs, mfi)
+    cache = _ensure_iono_bc_cache!(coupler, cs, grid, lev, phys)
+    isempty(cache) && return nothing
+    _each_fab(mf, use_threading, tile_buf; allow_tiling = false) do _, _, arr
         ax, ay, az = axes(arr, 1), axes(arr, 2), axes(arr, 3)
-        @inbounds for k in az, j in ay, i in ax
-            if Bit.is_body(sarr[i, j, k, 1])
-                xc, yc, zc = cell_center(plo, dx, i, j, k)
-                pos = SVector{3, Float64}(xc, yc, zc)
-                b0 = has_b ? SVector{3, Float64}(eval_b0(phys, xc, yc, zc)) : eval_B0(fm, pos)
-                u_exb = eval_ionosphere_u_exb(iview, pos, b0; u_max = u_max, field_model = fm)
-                u_code = SVector{3, Float64}(u_scl * u_exb[1], u_scl * u_exb[2], u_scl * u_exb[3])
+        @inbounds for (i, j, k, u_code) in cache
+            if (i in ax) && (j in ay) && (k in az)
                 u_cons = _set_body_velocity_state(phys, body_w, u_code)
-                for n in 1:nv
-                    arr[i, j, k, n] = u_cons[n]
-                end
+                _write_body_state_skip_b!(arr, i, j, k, u_cons, fix_b, iblo, ibhi)
             end
         end
     end

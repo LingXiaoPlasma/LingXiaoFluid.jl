@@ -200,22 +200,24 @@ function compute_ct_divb(solver::FluidSolver, lev::Int)::Float64
     iz = solver.grid.active_dirs[3] ? (1.0 / dx[3]) : 0.0
     bx_mf, by_mf, bz_mf = solver.face_B[lev + 1]
 
-    max_local = 0.0
+    max_ref = Ref(0.0)
     AMReX.each_fab(solver.state_new[lev + 1]; tiling = false) do mfi, vbx, _
         rx, ry, rz = AMReX.bounds(vbx)
         bx = AMReX.array4(bx_mf, mfi)
         by = AMReX.array4(by_mf, mfi)
         bz = AMReX.array4(bz_mf, mfi)
+        mloc = 0.0
         @inbounds for k in rz, j in ry, i in rx
             db = abs(
                 (bx[i + 1, j, k, 1] - bx[i, j, k, 1]) * ix +
                     (by[i, j + 1, k, 1] - by[i, j, k, 1]) * iy +
                     (bz[i, j, k + 1, 1] - bz[i, j, k, 1]) * iz
             )
-            db > max_local && (max_local = db)
+            db > mloc && (mloc = db)
         end
+        mloc > max_ref[] && (max_ref[] = mloc)
     end
-    return AMReX.parallel_reduce_max_real(max_local)
+    return AMReX.parallel_reduce_max_real(max_ref[])
 end
 
 """

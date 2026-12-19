@@ -408,7 +408,31 @@ function _compute_fluxes_dir_fab!(
                     _store_svec_linear!(ptr_f, f_row + ii, stride_cf, fdata, Val(NFC))
                     w2 = w3
                 end
-            elseif Lim <: Union{WenoZ5Limiter, PpmLimiter}
+            elseif Lim === PpmLimiter
+                w0 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 3, stride_cu, Val(NV)))
+                w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 2, stride_cu, Val(NV)))
+                w2 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 1, stride_cu, Val(NV)))
+                w3 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row, stride_cu, Val(NV)))
+                w4 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row + 1, stride_cu, Val(NV)))
+                d1 = _ppm_mc_slope_vec(w0, w1, w2)
+                d2 = _ppm_mc_slope_vec(w1, w2, w3)
+                d3 = _ppm_mc_slope_vec(w2, w3, w4)
+                _, wL_prev = _ppm_cell_bounds_vec(w1, w2, w3, d1, d2, d3)
+                for ii in 0:(nlen - 1)
+                    w5 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row + ii + 2, stride_cu, Val(NV)))
+                    d4 = _ppm_mc_slope_vec(w3, w4, w5)
+                    wR, wL_next = _ppm_cell_bounds_vec(w2, w3, w4, d2, d3, d4)
+                    b0 = use_b0_flag ? eval_b0(phys, plo[1] + (i0 + ii) * dx[1], yf, zf) : (0.0, 0.0, 0.0)
+                    fdata = face_flux(phys, flx, wL_prev, wR, Val(1), b0)
+                    _store_svec_linear!(ptr_f, f_row + ii, stride_cf, fdata, Val(NFC))
+                    w2 = w3
+                    w3 = w4
+                    w4 = w5
+                    d2 = d3
+                    d3 = d4
+                    wL_prev = wL_next
+                end
+            elseif Lim === WenoZ5Limiter
                 w0 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 3, stride_cu, Val(NV)))
                 w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 2, stride_cu, Val(NV)))
                 w2 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 1, stride_cu, Val(NV)))
@@ -425,6 +449,24 @@ function _compute_fluxes_dir_fab!(
                     w2 = w3
                     w3 = w4
                     w4 = w5
+                end
+            elseif Lim <: Union{MinmodLimiter, McLimiter, Mc3Limiter}
+                w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 2, stride_cu, Val(NV)))
+                w2 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 1, stride_cu, Val(NV)))
+                w3 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row, stride_cu, Val(NV)))
+                d21 = w2 - w1; ad21 = abs.(d21); s21 = sign_quarter.(d21)
+                d32 = w3 - w2; ad32 = abs.(d32); s32 = sign_quarter.(d32)
+                for ii in 0:(nlen - 1)
+                    w4 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row + ii + 1, stride_cu, Val(NV)))
+                    d43 = w4 - w3; ad43 = abs.(d43); s43 = sign_quarter.(d43)
+                    wL = _tvd_left_from_diffs(lim, w2, d21, d32, ad21, ad32, s21, s32, beta)
+                    wR = _tvd_right_from_diffs(lim, w3, d32, d43, ad32, ad43, s32, s43, beta)
+                    b0 = use_b0_flag ? eval_b0(phys, plo[1] + (i0 + ii) * dx[1], yf, zf) : (0.0, 0.0, 0.0)
+                    fdata = face_flux(phys, flx, wL, wR, Val(1), b0)
+                    _store_svec_linear!(ptr_f, f_row + ii, stride_cf, fdata, Val(NFC))
+                    w2 = w3; w3 = w4
+                    d21 = d32; ad21 = ad32; s21 = s32
+                    d32 = d43; ad32 = ad43; s32 = s43
                 end
             else
                 w1 = cons_to_prim(phys, _load_svec_linear(ptr_u, u_row - 2, stride_cu, Val(NV)))
@@ -687,6 +729,8 @@ end
     icm = icmax(phys)
     n_bad = 0
     z_face = zero(SVector{NFC, Float64})
+    use_aux = needs_face_aux(phys)
+    decay = _stage_decay_factors(phys, dt, stage)
 
     @inbounds for k in rz, j in ry, i in rx
         s = cs_arr[i, j, k, 1]
@@ -717,39 +761,92 @@ end
         u0 = _load_svec(u0_arr, i, j, k, Val(NV))
         uc = _load_svec(u_arr, i, j, k, Val(NV))
 
-        fx_lo = ax1 ? _load_svec(fx_arr, i, j, k, Val(NFC)) : z_face
-        fx_hi = ax1 ? _load_svec(fx_arr, i + 1, j, k, Val(NFC)) : z_face
-        fy_lo = ax2 ? _load_svec(fy_arr, i, j, k, Val(NFC)) : z_face
-        fy_hi = ax2 ? _load_svec(fy_arr, i, j + 1, k, Val(NFC)) : z_face
-        fz_lo = ax3 ? _load_svec(fz_arr, i, j, k, Val(NFC)) : z_face
-        fz_hi = ax3 ? _load_svec(fz_arr, i, j, k + 1, Val(NFC)) : z_face
+        if use_aux
+            fx_lo = ax1 ? _load_svec(fx_arr, i, j, k, Val(NFC)) : z_face
+            fx_hi = ax1 ? _load_svec(fx_arr, i + 1, j, k, Val(NFC)) : z_face
+            fy_lo = ax2 ? _load_svec(fy_arr, i, j, k, Val(NFC)) : z_face
+            fy_hi = ax2 ? _load_svec(fy_arr, i, j + 1, k, Val(NFC)) : z_face
+            fz_lo = ax3 ? _load_svec(fz_arr, i, j, k, Val(NFC)) : z_face
+            fz_hi = ax3 ? _load_svec(fz_arr, i, j, k + 1, Val(NFC)) : z_face
 
-        R = SVector{NF, Float64}(
-            ntuple(
-                n -> -(fx_hi[n] - fx_lo[n]) * ix - (fy_hi[n] - fy_lo[n]) * iy - (fz_hi[n] - fz_lo[n]) * iz,
-                Val(NF),
+            R = SVector{NF, Float64}(
+                ntuple(
+                    n -> -(fx_hi[n] - fx_lo[n]) * ix - (fy_hi[n] - fy_lo[n]) * iy - (fz_hi[n] - fz_lo[n]) * iz,
+                    Val(NF),
+                )
             )
-        )
-
-        # Local time stepping when !is_time_accurate
-        dt_cell = dt
-        if !stage.is_time_accurate
-            inv_dt_loc = 0.0
-            ax1 && (inv_dt_loc += max(fx_lo[icm], fx_hi[icm]) * ix)
-            ax2 && (inv_dt_loc += max(fy_lo[icm], fy_hi[icm]) * iy)
-            ax3 && (inv_dt_loc += max(fz_lo[icm], fz_hi[icm]) * iz)
-            dt_cell = inv_dt_loc > 0.0 ? (cfl / inv_dt_loc) : dt
-            if stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1
-                dt_cell *= 0.5
+            dt_cell = dt
+            if !stage.is_time_accurate
+                inv_dt_loc = 0.0
+                ax1 && (inv_dt_loc += max(fx_lo[icm], fx_hi[icm]) * ix)
+                ax2 && (inv_dt_loc += max(fy_lo[icm], fy_hi[icm]) * iy)
+                ax3 && (inv_dt_loc += max(fz_lo[icm], fz_hi[icm]) * iz)
+                dt_cell = inv_dt_loc > 0.0 ? (cfl / inv_dt_loc) : dt
+                if stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1
+                    dt_cell *= 0.5
+                end
+            end
+            xyz = cell_center(plo, dx, i, j, k)
+            u_new, is_bad = if decay === nothing
+                update_cell(
+                    phys, u0, uc, R,
+                    (fx_lo, fy_lo, fz_lo), (fx_hi, fy_hi, fz_hi),
+                    inv_dx_eff, xyz, dt_cell, stage,
+                )
+            else
+                update_cell(
+                    phys, u0, uc, R,
+                    (fx_lo, fy_lo, fz_lo), (fx_hi, fy_hi, fz_hi),
+                    inv_dx_eff, xyz, dt_cell, stage, decay,
+                )
+            end
+        else
+            nx_fx = fx_arr.dims[1]; ny_fx = fx_arr.dims[2]; sc_fx = nx_fx * ny_fx * fx_arr.dims[3]
+            bx0 = (i - fx_arr.lo[1]) + nx_fx * ((j - fx_arr.lo[2]) + ny_fx * (k - fx_arr.lo[3])) + 1
+            pf_x = fx_arr.ptr
+            nx_fy = fy_arr.dims[1]; ny_fy = fy_arr.dims[2]; sc_fy = nx_fy * ny_fy * fy_arr.dims[3]
+            by0 = (i - fy_arr.lo[1]) + nx_fy * ((j - fy_arr.lo[2]) + ny_fy * (k - fy_arr.lo[3])) + 1
+            pf_y = fy_arr.ptr
+            nx_fz = fz_arr.dims[1]; ny_fz = fz_arr.dims[2]; sc_fz = nx_fz * ny_fz * fz_arr.dims[3]
+            bz0 = (i - fz_arr.lo[1]) + nx_fz * ((j - fz_arr.lo[2]) + ny_fz * (k - fz_arr.lo[3])) + 1
+            pf_z = fz_arr.ptr
+            stride_z = nx_fz * ny_fz
+            R = SVector{NF, Float64}(
+                ntuple(
+                    n -> -(ax1 ? (unsafe_load(pf_x, bx0 + (n - 1) * sc_fx + 1) - unsafe_load(pf_x, bx0 + (n - 1) * sc_fx)) * ix : 0.0) -
+                        (ax2 ? (unsafe_load(pf_y, by0 + (n - 1) * sc_fy + nx_fy) - unsafe_load(pf_y, by0 + (n - 1) * sc_fy)) * iy : 0.0) -
+                        (ax3 ? (unsafe_load(pf_z, bz0 + (n - 1) * sc_fz + stride_z) - unsafe_load(pf_z, bz0 + (n - 1) * sc_fz)) * iz : 0.0),
+                    Val(NF),
+                ),
+            )
+            dt_cell = dt
+            if !stage.is_time_accurate
+                inv_dt_loc = 0.0
+                if ax1
+                    b_x = bx0 + (icm - 1) * sc_fx
+                    inv_dt_loc += max(unsafe_load(pf_x, b_x), unsafe_load(pf_x, b_x + 1)) * ix
+                end
+                if ax2
+                    b_y = by0 + (icm - 1) * sc_fy
+                    inv_dt_loc += max(unsafe_load(pf_y, b_y), unsafe_load(pf_y, b_y + nx_fy)) * iy
+                end
+                if ax3
+                    b_z = bz0 + (icm - 1) * sc_fz
+                    inv_dt_loc += max(unsafe_load(pf_z, b_z), unsafe_load(pf_z, b_z + stride_z)) * iz
+                end
+                dt_cell = inv_dt_loc > 0.0 ? (cfl / inv_dt_loc) : dt
+                if stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1
+                    dt_cell *= 0.5
+                end
+            end
+            xyz = cell_center(plo, dx, i, j, k)
+            z3 = (z_face, z_face, z_face)
+            u_new, is_bad = if decay === nothing
+                update_cell(phys, u0, uc, R, z3, z3, inv_dx_eff, xyz, dt_cell, stage)
+            else
+                update_cell(phys, u0, uc, R, z3, z3, inv_dx_eff, xyz, dt_cell, stage, decay)
             end
         end
-
-        xyz = cell_center(plo, dx, i, j, k)
-        u_new, is_bad = update_cell(
-            phys, u0, uc, R,
-            (fx_lo, fy_lo, fz_lo), (fx_hi, fy_hi, fz_hi),
-            inv_dx_eff, xyz, dt_cell, stage,
-        )
         if is_bad
             n_bad += 1
         end
@@ -1013,6 +1110,7 @@ function _after_step_level!(solver::FluidSolver{Eq}, lev::Int, dt::Float64, ::Va
     cs_mf = solver.grid.cell_status[lev + 1]
     phys = solver.phys
     use_b0_flag = has_b0(phys)
+    decay = _after_step_decay(phys, dt)
     plo = AMReX.prob_lo(solver.grid, lev)
     dx = AMReX.cell_size(solver.grid, lev)
     _each_fab(u_mf, solver.solver_cfg.use_threading, solver._tile_buf; allow_tiling = true) do mfi, vbx, u_arr
@@ -1023,9 +1121,9 @@ function _after_step_level!(solver::FluidSolver{Eq}, lev::Int, dt::Float64, ::Va
             uc = _load_svec(u_arr, i, j, k, Val(NV))
             un = if use_b0_flag
                 b0 = eval_b0(phys, cell_center(plo, dx, i, j, k)...)
-                after_step_cell(phys, uc, dt, b0)
+                _after_step_cell_with_decay(phys, uc, dt, b0, decay)
             else
-                after_step_cell(phys, uc, dt)
+                _after_step_cell_with_decay(phys, uc, dt, decay)
             end
             for n in 1:NV
                 u_arr[i, j, k, n] = un[n]

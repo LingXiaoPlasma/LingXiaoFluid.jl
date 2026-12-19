@@ -320,6 +320,15 @@ function save_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString)::String 
     LingXiaoIO.save_amr_hierarchy(d, solver.grid.amr; n_levels = nlev)
     LingXiaoIO.write_level_mfs!(d, solver.state_new, "state_new")
     LingXiaoIO.write_level_mfs!(d, solver.state_old, "state_old")
+    use_ct = solver.solver_cfg.use_ct
+    if use_ct
+        LingXiaoIO.write_level_mfs!(d, [fb[1] for fb in solver.face_B], "face_Bx")
+        LingXiaoIO.write_level_mfs!(d, [fb[2] for fb in solver.face_B], "face_By")
+        LingXiaoIO.write_level_mfs!(d, [fb[3] for fb in solver.face_B], "face_Bz")
+        LingXiaoIO.write_level_mfs!(d, [fb[1] for fb in solver.face_B_old], "face_Bx_old")
+        LingXiaoIO.write_level_mfs!(d, [fb[2] for fb in solver.face_B_old], "face_By_old")
+        LingXiaoIO.write_level_mfs!(d, [fb[3] for fb in solver.face_B_old], "face_Bz_old")
+    end
 
     if AMReX.parallel_ioprocessor()
         hdr = joinpath(d, "Header")
@@ -331,6 +340,7 @@ function save_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString)::String 
                 println(io, "dt = ", repr(solver.dt))
                 println(io, "step = ", solver.step)
                 println(io, "n_levels = ", nlev)
+                println(io, "use_ct = ", use_ct)
                 println(io, "time_new = ", join([repr(t) for t in solver.time_new], ","))
                 println(io, "time_old = ", join([repr(t) for t in solver.time_old], ","))
             end
@@ -378,32 +388,80 @@ function load_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString) where {E
     nv = nvar(Eq)
     nfc = nface_comp(solver.phys)
     ng = solver.grid.config.n_ghost
+    use_ct = solver.solver_cfg.use_ct
+    ng_flux = use_ct ? 1 : 0
 
     new_state = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
     new_old = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
     new_fluxes = Vector{NTuple{3, AMReX.JlMultiFabAllocated}}(undef, nlev)
     new_regs = AMReX.JlYAFluxRegisterAllocated[]
+    new_face_B = NTuple{3, AMReX.JlMultiFabAllocated}[]
+    new_face_B_old = NTuple{3, AMReX.JlMultiFabAllocated}[]
+    new_edge_E = NTuple{3, AMReX.JlMultiFabAllocated}[]
+    new_edge_regs = AMReX.JlEdgeFluxRegisterAllocated[]
 
     for lev in 0:(nlev - 1)
         new_state[lev + 1] = allocate_cell_mf(solver.grid, lev, nv, ng)
         new_old[lev + 1] = allocate_cell_mf(solver.grid, lev, nv, ng)
         new_fluxes[lev + 1] = (
-            allocate_face_mf(solver.grid, lev, 1, nfc, 0),
-            allocate_face_mf(solver.grid, lev, 2, nfc, 0),
-            allocate_face_mf(solver.grid, lev, 3, nfc, 0),
+            allocate_face_mf(solver.grid, lev, 1, nfc, ng_flux),
+            allocate_face_mf(solver.grid, lev, 2, nfc, ng_flux),
+            allocate_face_mf(solver.grid, lev, 3, nfc, ng_flux),
         )
+        if use_ct
+            push!(
+                new_face_B, (
+                    allocate_face_mf(solver.grid, lev, 1, 1, 1),
+                    allocate_face_mf(solver.grid, lev, 2, 1, 1),
+                    allocate_face_mf(solver.grid, lev, 3, 1, 1),
+                ),
+            )
+            push!(
+                new_face_B_old, (
+                    allocate_face_mf(solver.grid, lev, 1, 1, 1),
+                    allocate_face_mf(solver.grid, lev, 2, 1, 1),
+                    allocate_face_mf(solver.grid, lev, 3, 1, 1),
+                ),
+            )
+            push!(
+                new_edge_E, (
+                    allocate_edge_mf(solver.grid, lev, 1, 1, 0),
+                    allocate_edge_mf(solver.grid, lev, 2, 1, 0),
+                    allocate_edge_mf(solver.grid, lev, 3, 1, 0),
+                ),
+            )
+        end
     end
     for lev in 1:(nlev - 1)
         push!(new_regs, AMReX.YAFluxRegister(solver.grid.amr, lev, nflux(Eq)))
+        if use_ct
+            push!(new_edge_regs, AMReX.EdgeFluxRegister(solver.grid.amr, lev, 1))
+        end
     end
 
     solver.state_new = new_state
     solver.state_old = new_old
     solver.fluxes = new_fluxes
     solver.flux_regs = new_regs
+    solver.face_B = new_face_B
+    solver.face_B_old = new_face_B_old
+    solver.edge_E = new_edge_E
+    solver.edge_flux_regs = new_edge_regs
 
     LingXiaoIO.read_level_mfs!(solver.state_new, d, "state_new")
     LingXiaoIO.read_level_mfs!(solver.state_old, d, "state_old")
+    if use_ct && get(meta, "use_ct", "false") == "true"
+        LingXiaoIO.read_level_mfs!([fb[1] for fb in solver.face_B], d, "face_Bx")
+        LingXiaoIO.read_level_mfs!([fb[2] for fb in solver.face_B], d, "face_By")
+        LingXiaoIO.read_level_mfs!([fb[3] for fb in solver.face_B], d, "face_Bz")
+        LingXiaoIO.read_level_mfs!([fb[1] for fb in solver.face_B_old], d, "face_Bx_old")
+        LingXiaoIO.read_level_mfs!([fb[2] for fb in solver.face_B_old], d, "face_By_old")
+        LingXiaoIO.read_level_mfs!([fb[3] for fb in solver.face_B_old], d, "face_Bz_old")
+        for lev in 0:(nlev - 1)
+            fill_face_B_ghosts_ct!(solver.face_B[lev + 1], solver.grid, lev)
+            fill_face_B_ghosts_ct!(solver.face_B_old[lev + 1], solver.grid, lev)
+        end
+    end
 
     solver.time = parse(Float64, meta["time"])
     solver.dt = parse(Float64, meta["dt"])

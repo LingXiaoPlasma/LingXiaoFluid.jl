@@ -17,6 +17,9 @@ const _IN_GPU_STREAM = Ref(false)
     if !grid.is_gpu || _IN_GPU_STREAM[]
         return f()
     end
+    if Base.get_extension(AMReX, :AMReXCUDAExt) === nothing
+        _ka_ext_missing("_with_gpu_stream")
+    end
     _IN_GPU_STREAM[] = true
     try
         return AMReX.with_julia_stream(f; sync_on_exit = sync_on_exit)

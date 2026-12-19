@@ -79,15 +79,36 @@ end
     ibx = iBx(Eq)
     iby = iBy(Eq)
     ibz = iBz(Eq)
-    @inbounds for k in rz, j in ry, i in rx
-        ii = Dir == 1 ? edge : i
-        jj = Dir == 2 ? edge : j
-        kk = Dir == 3 ? edge : k
-        b0_edge = eval_b0(phys, cell_center(plo, dx, ii, jj, kk)...)
-        b0_ghost = eval_b0(phys, cell_center(plo, dx, i, j, k)...)
-        arr[i, j, k, ibx] += b0_edge[1] - b0_ghost[1]
-        arr[i, j, k, iby] += b0_edge[2] - b0_ghost[2]
-        arr[i, j, k, ibz] += b0_edge[3] - b0_ghost[3]
+    if Dir == 1
+        @inbounds for k in rz, j in ry
+            b0_edge = eval_b0(phys, cell_center(plo, dx, edge, j, k)...)
+            for i in rx
+                b0_ghost = eval_b0(phys, cell_center(plo, dx, i, j, k)...)
+                arr[i, j, k, ibx] += b0_edge[1] - b0_ghost[1]
+                arr[i, j, k, iby] += b0_edge[2] - b0_ghost[2]
+                arr[i, j, k, ibz] += b0_edge[3] - b0_ghost[3]
+            end
+        end
+    elseif Dir == 2
+        @inbounds for k in rz, i in rx
+            b0_edge = eval_b0(phys, cell_center(plo, dx, i, edge, k)...)
+            for j in ry
+                b0_ghost = eval_b0(phys, cell_center(plo, dx, i, j, k)...)
+                arr[i, j, k, ibx] += b0_edge[1] - b0_ghost[1]
+                arr[i, j, k, iby] += b0_edge[2] - b0_ghost[2]
+                arr[i, j, k, ibz] += b0_edge[3] - b0_ghost[3]
+            end
+        end
+    else
+        @inbounds for j in ry, i in rx
+            b0_edge = eval_b0(phys, cell_center(plo, dx, i, j, edge)...)
+            for k in rz
+                b0_ghost = eval_b0(phys, cell_center(plo, dx, i, j, k)...)
+                arr[i, j, k, ibx] += b0_edge[1] - b0_ghost[1]
+                arr[i, j, k, iby] += b0_edge[2] - b0_ghost[2]
+                arr[i, j, k, ibz] += b0_edge[3] - b0_ghost[3]
+            end
+        end
     end
     return nothing
 end

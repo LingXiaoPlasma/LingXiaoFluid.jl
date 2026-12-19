@@ -906,26 +906,17 @@ Matches `MhdPhysics::face_flux` in C++ LingXiaoFluid.
         end
     end
 
-    out = MVector{NFC, FT}(undef)
-    @inbounds for n in 1:NF
-        out[n] = flx[n]
-    end
-    out[NF + 1] = cmax_dt
-    out[NF + 2] = bn_avg
-    out[NF + 3] = face_un
-    if UseB0
-        out[NF + 4] = dbn
-        out[NF + 5] = b0[1]
-        out[NF + 6] = b0[2]
-        out[NF + 7] = b0[3]
-    end
+    base_t = (flx.data..., cmax_dt, bn_avg, face_un)
+    b0_t = UseB0 ? (base_t..., dbn, b0[1], b0[2], b0[3]) : base_t
     if use_aniso(Eq)
-        iu = iuavg_face(phys)
-        out[iu] = half * (wLeft[iRhoUx(Eq)] + wRight[iRhoUx(Eq)])
-        out[iu + 1] = half * (wLeft[iRhoUy(Eq)] + wRight[iRhoUy(Eq)])
-        out[iu + 2] = half * (wLeft[iRhoUz(Eq)] + wRight[iRhoUz(Eq)])
+        return SVector{NFC, FT}(
+            b0_t...,
+            half * (wLeft[iRhoUx(Eq)] + wRight[iRhoUx(Eq)]),
+            half * (wLeft[iRhoUy(Eq)] + wRight[iRhoUy(Eq)]),
+            half * (wLeft[iRhoUz(Eq)] + wRight[iRhoUz(Eq)]),
+        )
     end
-    return SVector{NFC, FT}(out)
+    return SVector{NFC, FT}(b0_t...)
 end
 
 @inline function face_flux(
@@ -985,12 +976,22 @@ end
 Update one cell with flux divergence `R`, Powell 8-wave / B0 / Pe / Aniso sources,
 Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity check.
 """
+@inline function _stage_decay_factors(
+        phys::MhdPhysics{Eq, NV, UseB0, BF, RM, FT}, dt::FT, stage::StageInfo,
+    ) where {Eq, NV, UseB0, BF, RM, FT <: AbstractFloat}
+    if use_hyp(Eq) && phys.use_hyp && phys.hyp_decay > zero(FT) &&
+            stage.is_time_accurate && stage.i_stage == stage.n_stage
+        return exp(-dt * phys.speed_hyp * phys.hyp_decay)
+    end
+    return nothing
+end
+
 @inline function update_cell(
         phys::MhdPhysics{Eq, NV, UseB0, BF, RM, FT},
         u0::SVector{NV, FT}, u::SVector{NV, FT}, R::SVector{NF, FT},
         face_lo::NTuple{3, SVector{NFC, FT}}, face_hi::NTuple{3, SVector{NFC, FT}},
         inv_dx::NTuple{3, FT}, xyz::NTuple{3, FT},
-        dt::FT, stage::StageInfo,
+        dt::FT, stage::StageInfo, decay = nothing,
     )::Tuple{SVector{NV, FT}, Bool} where {Eq, NV, UseB0, BF, RM, FT <: AbstractFloat, NF, NFC}
     z0 = zero(FT)
     o1 = one(FT)
@@ -1211,11 +1212,33 @@ Half-Step or SSP-RK2/3 stage combination, dB trick, GLM decay, and positivity ch
     if use_hyp(Eq) && phys.use_hyp && phys.hyp_decay > z0
         # Decay factor exp(-dt * speed_hyp * hyp_decay) applied on final stage
         if stage.i_stage == stage.n_stage
-            unew[iHyp(Eq)] *= exp(-dt * phys.speed_hyp * phys.hyp_decay)
+            unew[iHyp(Eq)] *= decay === nothing ? exp(-dt * phys.speed_hyp * phys.hyp_decay) : decay
         end
     end
 
     return SVector{NV, FT}(unew), is_bad
+end
+
+@inline function _after_step_decay(
+        phys::MhdPhysics{MhdAnisoPEq, 9, UseB0, BF, RM, FT}, dt::FT,
+    ) where {UseB0, BF, RM, FT <: AbstractFloat}
+    return phys.tau_aniso > zero(FT) ? exp(-dt / phys.tau_aniso) : zero(FT)
+end
+
+@inline function _after_step_cell_with_decay(
+        phys::MhdPhysics{MhdAnisoPEq, 9, UseB0, BF, RM, FT}, u::SVector{9, FT}, ::FT, decay::FT,
+    )::SVector{9, FT} where {UseB0, BF, RM, FT <: AbstractFloat}
+    phys.tau_aniso > zero(FT) || return u
+    p = u[iP(MhdAnisoPEq)]
+    ppar = u[iPpar(MhdAnisoPEq)]
+    return Base.setindex(u, p + (ppar - p) * decay, iPpar(MhdAnisoPEq))
+end
+
+@inline function _after_step_cell_with_decay(
+        phys::MhdPhysics{MhdAnisoPEq, 9, UseB0, BF, RM, FT}, u::SVector{9, FT}, dt::FT,
+        ::NTuple{3, FT}, decay::FT,
+    )::SVector{9, FT} where {UseB0, BF, RM, FT <: AbstractFloat}
+    return _after_step_cell_with_decay(phys, u, dt, decay)
 end
 
 """
@@ -1227,12 +1250,7 @@ Isotropize anisotropic pressure `Ppar` toward `P` with relaxation time `tau_anis
         phys::MhdPhysics{MhdAnisoPEq, 9, UseB0, BF, RM, FT}, u::SVector{9, FT}, dt::FT,
     )::SVector{9, FT} where {UseB0, BF, RM, FT <: AbstractFloat}
     phys.tau_aniso > zero(FT) || return u
-    p = u[iP(MhdAnisoPEq)]
-    ppar = u[iPpar(MhdAnisoPEq)]
-    ppar_new = p + (ppar - p) * exp(-dt / phys.tau_aniso)
-    out = MVector{9, FT}(u)
-    out[iPpar(MhdAnisoPEq)] = ppar_new
-    return SVector{9, FT}(out)
+    return _after_step_cell_with_decay(phys, u, dt, exp(-dt / phys.tau_aniso))
 end
 
 @inline after_step_cell(::AbstractPhysics, u, ::AbstractFloat) = u

@@ -471,12 +471,25 @@ end
     return phys.inv_gamma_m1[f] * u[iFluidP(Eq, f)] + FT(0.5) * (mx * mx + my * my + mz * mz) / rho
 end
 
+@inline function _stage_decay_factors(
+        phys::SixMomentPhysics{NF, NV, UseB0, BF, FT}, dt::FT, stage::StageInfo,
+    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
+    if stage.is_time_accurate && stage.i_stage == stage.n_stage
+        o1 = one(FT)
+        z0 = zero(FT)
+        db = phys.hyp_decay > z0 ? exp(-dt * phys.c_light * phys.hyp_decay) : o1
+        de = phys.hyp_e_decay > z0 ? exp(-dt * phys.c_light * phys.hyp_e_decay) : o1
+        return (db, de)
+    end
+    return nothing
+end
+
 @inline function update_cell(
         phys::SixMomentPhysics{NF, NV, UseB0, BF, FT},
         u0::SVector{NV, FT}, u::SVector{NV, FT}, R::SVector{NFLX, FT},
         face_lo::NTuple{3, SVector{NFC, FT}}, face_hi::NTuple{3, SVector{NFC, FT}},
         inv_dx::NTuple{3, FT}, xyz::NTuple{3, FT},
-        dt::FT, stage::StageInfo,
+        dt::FT, stage::StageInfo, decay = nothing,
     )::Tuple{SVector{NV, FT}, Bool} where {NF, NV, UseB0, BF, FT <: AbstractFloat, NFLX, NFC}
     Eq = SixMomentEq{NF}
     z0 = zero(FT)
@@ -725,10 +738,10 @@ end
     # 6. GLM divergence-cleaning damping on final stage
     if stage.i_stage == stage.n_stage
         if phys.hyp_decay > z0
-            unew[iHypB(Eq)] *= exp(-dt * phys.c_light * phys.hyp_decay)
+            unew[iHypB(Eq)] *= decay === nothing ? exp(-dt * phys.c_light * phys.hyp_decay) : decay[1]
         end
         if phys.hyp_e_decay > z0
-            unew[iHypE(Eq)] *= exp(-dt * phys.c_light * phys.hyp_e_decay)
+            unew[iHypE(Eq)] *= decay === nothing ? exp(-dt * phys.c_light * phys.hyp_e_decay) : decay[2]
         end
     end
 

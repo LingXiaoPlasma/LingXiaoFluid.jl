@@ -163,6 +163,38 @@ using MagnetostaticsCore: MagnetostaticsCore
         @test dt1 > 0.0 && dt2 > 0.0 && solver.step == 2
         tots = compute_totals(solver)
         @test isfinite(tots.mass) && all(isfinite, tots.momentum) && isfinite(tots.total_energy)
+
+        # Verify apply_ionosphere_body_bc! respects body_fix_b = false
+        g_nofix = FluidGrid(
+            GridConfig(
+                n_cells = (16, 16, 16), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
+                is_periodic = (false, false, false), max_grid_size = 8,
+                use_body = true, body_radius = 1.0, body_fix_b = false,
+            ),
+        )
+        s_nofix = FluidSolver(
+            g_nofix, phys;
+            solver_cfg = SolverConfig(flux = FLUX_LINDE, limiter = LIMITER_MC3, cfl = 0.4),
+            bc_cfg = bc_cfg,
+            ionosphere = coupler,
+        )
+        b_sentinel = (0.123, -0.456, 0.789)
+        init_state!(s_nofix, (x, y, z) -> SVector{8, Float64}(1.0, 0.0, 0.0, 0.0, b_sentinel[1], b_sentinel[2], b_sentinel[3], 0.1))
+        apply_ionosphere_body_bc!(s_nofix.state_new[1], g_nofix, 0, phys, coupler)
+        n_checked = 0
+        AMReX.each_fab(s_nofix.state_new[1]) do mfi, vbx, arr
+            sarr = AMReX.iarray4(g_nofix.cell_status[1], mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                if Bit.is_body(sarr[i, j, k, 1])
+                    n_checked += 1
+                    @test arr[i, j, k, iBx(MhdEq)] == b_sentinel[1]
+                    @test arr[i, j, k, iBy(MhdEq)] == b_sentinel[2]
+                    @test arr[i, j, k, iBz(MhdEq)] == b_sentinel[3]
+                end
+            end
+        end
+        @test n_checked > 0
     end
 end
 

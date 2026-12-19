@@ -157,6 +157,22 @@ Add explicit Hall electric field `E_H = (d_i / ρ) (J × B)` (with whistler Rusa
 dissipation) and/or explicit resistive electric field `E_η = η J` (including Poynting energy
 flux) onto computed face fluxes on AMR level `lev`.
 """
+@inline function _add_hall_resist_dir_level!(
+        solver::FluidSolver, u_mf, f_mf,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        active::NTuple{3, Bool}, ::Val{Dir}, phys, add_hall::Bool, add_resist::Bool,
+    )::Nothing where {Dir}
+    _each_fab(f_mf, solver.solver_cfg.use_threading, solver._tile_buf; allow_tiling = false) do mfi, vbx, f_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        u_arr = AMReX.array4(u_mf, mfi)
+        _add_hall_resist_dir_fab!(
+            f_arr, u_arr, rx, ry, rz, plo, dx, inv_dx, active, Val(Dir),
+            phys, add_hall, add_resist,
+        )
+    end
+    return nothing
+end
+
 function add_hall_resistive_fluxes_level!(
         solver::FluidSolver{Eq}, lev::Int,
     ) where {Eq <: AbstractSingleFluidMhd}
@@ -173,19 +189,10 @@ function add_hall_resistive_fluxes_level!(
     dx = AMReX.cell_size(solver.grid, lev)
     inv_dx = AMReX.inv_cell_size(solver.grid, lev)
     active = solver.grid.active_dirs
-    flxs = solver.fluxes[lev + 1]
+    fx_mf, fy_mf, fz_mf = solver.fluxes[lev + 1]
 
-    for (d, vdir) in ((1, Val(1)), (2, Val(2)), (3, Val(3)))
-        active[d] || continue
-        f_mf = flxs[d]
-        AMReX.each_fab(f_mf; tiling = false) do mfi, vbx, f_arr
-            rx, ry, rz = AMReX.bounds(vbx)
-            u_arr = AMReX.array4(u_mf, mfi)
-            _add_hall_resist_dir_fab!(
-                f_arr, u_arr, rx, ry, rz, plo, dx, inv_dx, active, vdir,
-                phys, add_hall, add_resist,
-            )
-        end
-    end
+    active[1] && _add_hall_resist_dir_level!(solver, u_mf, fx_mf, plo, dx, inv_dx, active, Val(1), phys, add_hall, add_resist)
+    active[2] && _add_hall_resist_dir_level!(solver, u_mf, fy_mf, plo, dx, inv_dx, active, Val(2), phys, add_hall, add_resist)
+    active[3] && _add_hall_resist_dir_level!(solver, u_mf, fz_mf, plo, dx, inv_dx, active, Val(3), phys, add_hall, add_resist)
     return nothing
 end

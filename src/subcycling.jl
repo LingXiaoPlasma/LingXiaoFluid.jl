@@ -70,9 +70,9 @@ function advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt
                 end
                 if use_ct
                     efr_fine = solver.edge_flux_regs[lev + 1]
-                    edge_tuple = solver.edge_E[lev + 1]
+                    edge_fine = solver.edge_E[lev + 1]
                     AMReX.each_fab(solver.state_new[lev + 1]; tiling = false) do mfi, _, _
-                        AMReX.crse_add!(efr_fine, mfi, edge_tuple, w_flx)
+                        AMReX.crse_add!(efr_fine, mfi, edge_fine, w_flx)
                     end
                 end
             end
@@ -83,9 +83,9 @@ function advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt
                 end
                 if use_ct
                     efr_crse = solver.edge_flux_regs[lev]
-                    edge_tuple = solver.edge_E[lev + 1]
+                    edge_crse = solver.edge_E[lev + 1]
                     AMReX.each_fab(solver.state_new[lev + 1]; tiling = false) do mfi, _, _
-                        AMReX.fine_add!(efr_crse, mfi, edge_tuple, w_flx)
+                        AMReX.fine_add!(efr_crse, mfi, edge_crse, w_flx)
                     end
                 end
             end

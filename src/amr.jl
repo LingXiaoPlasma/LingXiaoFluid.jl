@@ -261,6 +261,9 @@ function regrid!(solver::FluidSolver{Eq}, time::Float64) where {Eq}
                 empty!(solver.state_prev)
             end
             solver.dt_prev = 0.0
+            if solver.ionosphere !== nothing && hasproperty(solver.ionosphere, :bc_cache_valid)
+                fill!(solver.ionosphere.bc_cache_valid, false)
+            end
             resize!(solver.time_new, new_nlev)
             resize!(solver.time_old, new_nlev)
             fill!(solver.time_new, time)

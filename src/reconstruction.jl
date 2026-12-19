@@ -231,19 +231,15 @@ end
     return ifelse(dl * dr > zero(T), copysign(min(abs(dc), two * abs(dl), two * abs(dr)), dc), zero(T))
 end
 
-@inline function _ppm_cell_bounds(v0::T, v1::T, v2::T, v3::T, v4::T)::Tuple{T, T} where {T <: AbstractFloat}
-    # Colella-Woodward (1984) 4th-order limited interface values for cell v2 given (v0,v1,v2,v3,v4)
-    d1 = _ppm_mc_slope(v0, v1, v2)
-    d2 = _ppm_mc_slope(v1, v2, v3)
-    d3 = _ppm_mc_slope(v2, v3, v4)
+@inline function _ppm_cell_bounds_from_slopes(
+        v1::T, v2::T, v3::T, d1::T, d2::T, d3::T,
+    )::Tuple{T, T} where {T <: AbstractFloat}
     half = T(0.5)
     inv6 = T(1 / 6)
     a_L = half * (v1 + v2) - (d2 - d1) * inv6
     a_R = half * (v2 + v3) - (d3 - d2) * inv6
-    # Clamp interface values inside neighboring cell-average bounds
     a_L = clamp(a_L, min(v1, v2), max(v1, v2))
     a_R = clamp(a_R, min(v2, v3), max(v2, v3))
-    # Parabolic extremum / monotonicity limiter
     if (a_R - v2) * (v2 - a_L) <= zero(T)
         return (v2, v2)
     end
@@ -257,6 +253,110 @@ end
         a_R = three * v2 - two * a_L
     end
     return (a_L, a_R)
+end
+
+@inline function _ppm_cell_bounds(v0::T, v1::T, v2::T, v3::T, v4::T)::Tuple{T, T} where {T <: AbstractFloat}
+    d1 = _ppm_mc_slope(v0, v1, v2)
+    d2 = _ppm_mc_slope(v1, v2, v3)
+    d3 = _ppm_mc_slope(v2, v3, v4)
+    return _ppm_cell_bounds_from_slopes(v1, v2, v3, d1, d2, d3)
+end
+
+@inline function _ppm_mc_slope_vec(
+        vm::SVector{NV, T}, v0::SVector{NV, T}, vp::SVector{NV, T},
+    )::SVector{NV, T} where {NV, T <: AbstractFloat}
+    return SVector{NV, T}(ntuple(n -> _ppm_mc_slope(@inbounds(vm[n]), @inbounds(v0[n]), @inbounds(vp[n])), Val(NV)))
+end
+
+@inline function _ppm_cell_bounds_vec(
+        v1::SVector{NV, T}, v2::SVector{NV, T}, v3::SVector{NV, T},
+        d1::SVector{NV, T}, d2::SVector{NV, T}, d3::SVector{NV, T},
+    )::Tuple{SVector{NV, T}, SVector{NV, T}} where {NV, T <: AbstractFloat}
+    aL = SVector{NV, T}(
+        ntuple(
+            n -> _ppm_cell_bounds_from_slopes(
+                @inbounds(v1[n]), @inbounds(v2[n]), @inbounds(v3[n]),
+                @inbounds(d1[n]), @inbounds(d2[n]), @inbounds(d3[n]),
+            )[1],
+            Val(NV),
+        )
+    )
+    aR = SVector{NV, T}(
+        ntuple(
+            n -> _ppm_cell_bounds_from_slopes(
+                @inbounds(v1[n]), @inbounds(v2[n]), @inbounds(v3[n]),
+                @inbounds(d1[n]), @inbounds(d2[n]), @inbounds(d3[n]),
+            )[2],
+            Val(NV),
+        )
+    )
+    return (aL, aR)
+end
+
+@inline function _tvd_left_from_diffs(
+        ::MinmodLimiter, w::SVector{NV, T},
+        dl::SVector{NV, T}, dr::SVector{NV, T},
+        adl::SVector{NV, T}, adr::SVector{NV, T},
+        sl::SVector{NV, T}, sr::SVector{NV, T},
+        ::T,
+    )::SVector{NV, T} where {NV, T <: AbstractFloat}
+    return w .+ (sl .+ sr) .* _fast_min.(adl, adr)
+end
+
+@inline function _tvd_right_from_diffs(
+        ::MinmodLimiter, w::SVector{NV, T},
+        dl::SVector{NV, T}, dr::SVector{NV, T},
+        adl::SVector{NV, T}, adr::SVector{NV, T},
+        sl::SVector{NV, T}, sr::SVector{NV, T},
+        ::T,
+    )::SVector{NV, T} where {NV, T <: AbstractFloat}
+    return w .- (sl .+ sr) .* _fast_min.(adl, adr)
+end
+
+@inline function _tvd_left_from_diffs(
+        ::McLimiter, w::SVector{NV, T},
+        dl::SVector{NV, T}, dr::SVector{NV, T},
+        adl::SVector{NV, T}, adr::SVector{NV, T},
+        sl::SVector{NV, T}, sr::SVector{NV, T},
+        beta::T,
+    )::SVector{NV, T} where {NV, T <: AbstractFloat}
+    half = T(0.5)
+    return w .+ (sl .+ sr) .* _fast_min.(beta .* adl, beta .* adr, half .* abs.(dl .+ dr))
+end
+
+@inline function _tvd_right_from_diffs(
+        ::McLimiter, w::SVector{NV, T},
+        dl::SVector{NV, T}, dr::SVector{NV, T},
+        adl::SVector{NV, T}, adr::SVector{NV, T},
+        sl::SVector{NV, T}, sr::SVector{NV, T},
+        beta::T,
+    )::SVector{NV, T} where {NV, T <: AbstractFloat}
+    half = T(0.5)
+    return w .- (sl .+ sr) .* _fast_min.(beta .* adl, beta .* adr, half .* abs.(dl .+ dr))
+end
+
+@inline function _tvd_left_from_diffs(
+        ::Mc3Limiter, w::SVector{NV, T},
+        dl::SVector{NV, T}, dr::SVector{NV, T},
+        adl::SVector{NV, T}, adr::SVector{NV, T},
+        sl::SVector{NV, T}, sr::SVector{NV, T},
+        beta::T,
+    )::SVector{NV, T} where {NV, T <: AbstractFloat}
+    c_third = T(1 / 3)
+    two = T(2)
+    return w .+ (sl .+ sr) .* _fast_min.(beta .* adl, beta .* adr, c_third .* abs.(dl .+ two .* dr))
+end
+
+@inline function _tvd_right_from_diffs(
+        ::Mc3Limiter, w::SVector{NV, T},
+        dl::SVector{NV, T}, dr::SVector{NV, T},
+        adl::SVector{NV, T}, adr::SVector{NV, T},
+        sl::SVector{NV, T}, sr::SVector{NV, T},
+        beta::T,
+    )::SVector{NV, T} where {NV, T <: AbstractFloat}
+    c_third = T(1 / 3)
+    two = T(2)
+    return w .- (sl .+ sr) .* _fast_min.(beta .* adl, beta .* adr, c_third .* abs.(two .* dl .+ dr))
 end
 
 @inline function reconstruct(

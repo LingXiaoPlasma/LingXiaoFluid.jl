@@ -54,8 +54,16 @@ ScalarPhysics(; velocity::NTuple{3, Real} = (1.0, 0.0, 0.0)) =
 
 @inline nface_comp(::ScalarPhysics)::Int = 2
 @inline icmax(::ScalarPhysics)::Int = 2
+@inline needs_face_aux(::AbstractPhysics)::Bool = true
+@inline needs_face_aux(::ScalarPhysics)::Bool = false
 @inline has_b0(::ScalarPhysics)::Bool = false
 @inline has_after_step(::ScalarPhysics)::Bool = false
+@inline _stage_decay_factors(::AbstractPhysics, ::AbstractFloat, ::StageInfo) = nothing
+@inline _after_step_decay(::AbstractPhysics, ::AbstractFloat) = nothing
+@inline _after_step_cell_with_decay(phys, u, dt, ::Nothing) = after_step_cell(phys, u, dt)
+@inline _after_step_cell_with_decay(phys, u, dt, b0, ::Nothing) = after_step_cell(phys, u, dt, b0)
+@inline _after_step_cell_with_decay(phys, u, dt, decay) = after_step_cell(phys, u, dt)
+@inline _after_step_cell_with_decay(phys, u, dt, b0, decay) = after_step_cell(phys, u, dt, b0)
 @inline eval_b0(
     ::ScalarPhysics{T}, ::T, ::T, ::T,
 ) where {T <: AbstractFloat} = (zero(T), zero(T), zero(T))

@@ -114,6 +114,7 @@ end
 
 @inline nface_comp(::TenMomentPhysics{NF}) where {NF} = nflux(TenMomentEq{NF}) + 1
 @inline icmax(::TenMomentPhysics{NF}) where {NF} = nflux(TenMomentEq{NF}) + 1
+@inline needs_face_aux(::TenMomentPhysics)::Bool = false
 @inline has_b0(::TenMomentPhysics{NF, NV, UseB0}) where {NF, NV, UseB0} = UseB0
 @inline function has_after_step(phys::TenMomentPhysics{NF})::Bool where {NF}
     @inbounds for f in 1:NF
@@ -469,12 +470,25 @@ end
 # Cell Update (Conservative Hyperbolic + Point-Implicit (M, E) + Exact Rotation)
 # ==============================================================================
 
+@inline function _stage_decay_factors(
+        phys::TenMomentPhysics{NF, NV, UseB0, BF, FT}, dt::FT, stage::StageInfo,
+    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
+    if stage.is_time_accurate && stage.i_stage == stage.n_stage
+        o1 = one(FT)
+        z0 = zero(FT)
+        db = phys.hyp_decay > z0 ? exp(-dt * phys.c_light * phys.hyp_decay) : o1
+        de = phys.hyp_e_decay > z0 ? exp(-dt * phys.c_light * phys.hyp_e_decay) : o1
+        return (db, de)
+    end
+    return nothing
+end
+
 @inline function update_cell(
         phys::TenMomentPhysics{NF, NV, UseB0, BF, FT},
         u0::SVector{NV, FT}, u::SVector{NV, FT}, R::SVector{NV, FT},
         ::NTuple{3, SVector{NFC, FT}}, ::NTuple{3, SVector{NFC, FT}},
         ::NTuple{3, FT}, xyz::NTuple{3, FT},
-        dt::FT, stage::StageInfo,
+        dt::FT, stage::StageInfo, decay = nothing,
     )::Tuple{SVector{NV, FT}, Bool} where {NF, NV, UseB0, BF, FT <: AbstractFloat, NFC}
     Eq = TenMomentEq{NF}
     z0 = zero(FT)
@@ -702,10 +716,10 @@ end
 
     if stage.i_stage == stage.n_stage
         if phys.hyp_decay > z0
-            unew[iHypB(Eq)] *= exp(-dt * phys.c_light * phys.hyp_decay)
+            unew[iHypB(Eq)] *= decay === nothing ? exp(-dt * phys.c_light * phys.hyp_decay) : decay[1]
         end
         if phys.hyp_e_decay > z0
-            unew[iHypE(Eq)] *= exp(-dt * phys.c_light * phys.hyp_e_decay)
+            unew[iHypE(Eq)] *= decay === nothing ? exp(-dt * phys.c_light * phys.hyp_e_decay) : decay[2]
         end
     end
 

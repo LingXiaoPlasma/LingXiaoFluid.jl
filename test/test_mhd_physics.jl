@@ -334,6 +334,24 @@ import MagnetostaticsCore
         @test compute_ct_divb_all(s_dyn) < 1.0e-13
         step!(s_dyn; dt = 0.01)
         @test compute_ct_divb_all(s_dyn) < 1.0e-13
+
+        # CT checkpoint save/load round-trip preserves face_B and divB == 0
+        mktempdir() do ct_dir
+            save_checkpoint!(s_dyn, ct_dir)
+            g_rst = FluidGrid(amr3_cfg)
+            s_rst = FluidSolver(
+                g_rst, MhdPhysics(MhdEq);
+                solver_cfg = SolverConfig(n_order = 2, limiter = LIMITER_MC, flux = FLUX_HLLD, cfl = 0.25, use_ct = true),
+            )
+            load_checkpoint!(s_rst, ct_dir)
+            @test n_levels(g_rst) == n_levels(g_dyn)
+            @test compute_ct_divb_all(s_rst) < 1.0e-13
+            @test isapprox(compute_ct_divb_all(s_rst), compute_ct_divb_all(s_dyn); atol = 1.0e-14, rtol = 1.0e-12)
+            step!(s_dyn; dt = 0.01)
+            step!(s_rst; dt = 0.01)
+            @test compute_ct_divb_all(s_rst) < 1.0e-13
+            @test isapprox(compute_totals(s_rst).b_energy, compute_totals(s_dyn).b_energy; rtol = 1.0e-13)
+        end
     end
 
     @testset "B0-Split BC_FLOAT & Conducting Body (body_fix_b=false)" begin

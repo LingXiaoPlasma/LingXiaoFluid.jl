@@ -372,154 +372,176 @@ function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <:
     sol_mfs = AMReX.JlMultiFabAllocated[]
     rhs_mfs = AMReX.JlMultiFabAllocated[]
     db_mfs = AMReX.JlMultiFabAllocated[]
-
-    for lev in 0:(nlev - 1)
-        u_mf = solver.state_new[lev + 1]
-        eta_mf = allocate_cell_mf(grid, lev, 1, 1; init_val = 0.0)
-        _compute_cell_eta_level!(eta_mf, u_mf, grid, lev, solver.phys)
-        push!(eta_mfs, eta_mf)
-
-        bfx = allocate_face_mf(grid, lev, 1, 1, 0; init_val = 0.0)
-        bfy = allocate_face_mf(grid, lev, 2, 1, 0; init_val = 0.0)
-        bfz = allocate_face_mf(grid, lev, 3, 1, 0; init_val = 0.0)
-        if active[1]
-            AMReX.each_fab(bfx; tiling = false) do mfi, vbx, bx_arr
-                e_arr = AMReX.array4(eta_mf, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                @inbounds for k in rz, j in ry, i in rx
-                    bx_arr[i, j, k, 1] = 0.5 * (e_arr[i - 1, j, k, 1] + e_arr[i, j, k, 1])
-                end
-            end
-        end
-        if active[2]
-            AMReX.each_fab(bfy; tiling = false) do mfi, vbx, by_arr
-                e_arr = AMReX.array4(eta_mf, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                @inbounds for k in rz, j in ry, i in rx
-                    by_arr[i, j, k, 1] = 0.5 * (e_arr[i, j - 1, k, 1] + e_arr[i, j, k, 1])
-                end
-            end
-        end
-        if active[3]
-            AMReX.each_fab(bfz; tiling = false) do mfi, vbx, bz_arr
-                e_arr = AMReX.array4(eta_mf, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                @inbounds for k in rz, j in ry, i in rx
-                    bz_arr[i, j, k, 1] = 0.5 * (e_arr[i, j, k - 1, 1] + e_arr[i, j, k, 1])
-                end
-            end
-        end
-        push!(beta_faces, (bfx, bfy, bfz))
-        push!(sol_mfs, allocate_cell_mf(grid, lev, 1, 1; init_val = 0.0))
-        push!(rhs_mfs, allocate_cell_mf(grid, lev, 1, 0; init_val = 0.0))
-        push!(db_mfs, allocate_cell_mf(grid, lev, 3, 0; init_val = 0.0))
-    end
-
-    bc = solver.bc_cfg
-    p1, p2, p3 = grid.config.is_periodic
-    lo_bc = (
-        p1 ? AMReX.LOPeriodic : _bc_to_linop(bc.xlo),
-        p2 ? AMReX.LOPeriodic : _bc_to_linop(bc.ylo),
-        p3 ? AMReX.LOPeriodic : _bc_to_linop(bc.zlo),
-    )
-    hi_bc = (
-        p1 ? AMReX.LOPeriodic : _bc_to_linop(bc.xhi),
-        p2 ? AMReX.LOPeriodic : _bc_to_linop(bc.yhi),
-        p3 ? AMReX.LOPeriodic : _bc_to_linop(bc.zhi),
-    )
-
-    op = AMReX.MLABecLaplacian(grid.amr; ncomp = 1)
-    AMReX.set_domain_bc!(op, lo_bc, hi_bc)
-    AMReX.set_scalars!(op, 1.0, theta * dt)
-    for lev in 0:(nlev - 1)
-        AMReX.set_a_coeffs!(op, lev, 1.0)
-        AMReX.set_b_coeffs!(op, lev, beta_faces[lev + 1])
-        AMReX.set_level_bc!(op, lev, nothing)
-    end
-    mlmg = AMReX.MLMG(op; verbose = 0, max_iter = max_iter)
-
+    pool = solver.scratch_pool
     all_conv = true
-    GC.@preserve op begin
-        for c in 0:2
-            for lev in 0:(nlev - 1)
-                u_mf = solver.state_new[lev + 1]
-                eta_mf = eta_mfs[lev + 1]
-                r_mf = rhs_mfs[lev + 1]
-                AMReX.set_val!(sol_mfs[lev + 1], 0.0)
-                inv_dx = AMReX.inv_cell_size(grid, lev)
-                inv_dx2 = (
-                    active[1] ? inv_dx[1]^2 : 0.0,
-                    active[2] ? inv_dx[2]^2 : 0.0,
-                    active[3] ? inv_dx[3]^2 : 0.0,
-                )
-                AMReX.each_fab(r_mf; tiling = false) do mfi, vbx, r_arr
-                    u_arr = AMReX.array4(u_mf, mfi)
+
+    try
+        for lev in 0:(nlev - 1)
+            u_mf = solver.state_new[lev + 1]
+            eta_mf = AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 1; init_val = 0.0)
+            _compute_cell_eta_level!(eta_mf, u_mf, grid, lev, solver.phys)
+            push!(eta_mfs, eta_mf)
+
+            bfx = AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 0; dirs = (true, false, false), init_val = 0.0)
+            bfy = AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 0; dirs = (false, true, false), init_val = 0.0)
+            bfz = AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 0; dirs = (false, false, true), init_val = 0.0)
+            if active[1]
+                AMReX.each_fab(bfx; tiling = false) do mfi, vbx, bx_arr
                     e_arr = AMReX.array4(eta_mf, mfi)
                     rx, ry, rz = AMReX.bounds(vbx)
-                    ax1, ax2, ax3 = active
                     @inbounds for k in rz, j in ry, i in rx
-                        ec = e_arr[i, j, k, 1]
-                        bc_v = u_arr[i, j, k, ibx + c]
-                        divf = 0.0
-                        if ax1
-                            ep = 0.5 * (ec + e_arr[i + 1, j, k, 1]) * inv_dx2[1]
-                            em = 0.5 * (ec + e_arr[i - 1, j, k, 1]) * inv_dx2[1]
-                            divf += ep * (u_arr[i + 1, j, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i - 1, j, k, ibx + c])
-                        end
-                        if ax2
-                            ep = 0.5 * (ec + e_arr[i, j + 1, k, 1]) * inv_dx2[2]
-                            em = 0.5 * (ec + e_arr[i, j - 1, k, 1]) * inv_dx2[2]
-                            divf += ep * (u_arr[i, j + 1, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j - 1, k, ibx + c])
-                        end
-                        if ax3
-                            ep = 0.5 * (ec + e_arr[i, j, k + 1, 1]) * inv_dx2[3]
-                            em = 0.5 * (ec + e_arr[i, j, k - 1, 1]) * inv_dx2[3]
-                            divf += ep * (u_arr[i, j, k + 1, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j, k - 1, ibx + c])
-                        end
-                        r_arr[i, j, k, 1] = dt * divf
+                        bx_arr[i, j, k, 1] = 0.5 * (e_arr[i - 1, j, k, 1] + e_arr[i, j, k, 1])
                     end
                 end
             end
-            res_norm = AMReX.solve!(mlmg, sol_mfs, rhs_mfs; reltol = tol, abstol = 1.0e-14)
-            all_conv &= isfinite(res_norm)
-            for lev in 0:(nlev - 1)
-                AMReX.copy_from!(db_mfs[lev + 1], sol_mfs[lev + 1], 0, c, 1, 0)
+            if active[2]
+                AMReX.each_fab(bfy; tiling = false) do mfi, vbx, by_arr
+                    e_arr = AMReX.array4(eta_mf, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    @inbounds for k in rz, j in ry, i in rx
+                        by_arr[i, j, k, 1] = 0.5 * (e_arr[i, j - 1, k, 1] + e_arr[i, j, k, 1])
+                    end
+                end
+            end
+            if active[3]
+                AMReX.each_fab(bfz; tiling = false) do mfi, vbx, bz_arr
+                    e_arr = AMReX.array4(eta_mf, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    @inbounds for k in rz, j in ry, i in rx
+                        bz_arr[i, j, k, 1] = 0.5 * (e_arr[i, j, k - 1, 1] + e_arr[i, j, k, 1])
+                    end
+                end
+            end
+            push!(beta_faces, (bfx, bfy, bfz))
+            push!(sol_mfs, AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 1; init_val = 0.0))
+            push!(rhs_mfs, AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 0; init_val = 0.0))
+            push!(db_mfs, AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 3, 0; init_val = 0.0))
+        end
+
+        bc = solver.bc_cfg
+        p1, p2, p3 = grid.config.is_periodic
+        lo_bc = (
+            p1 ? AMReX.LOPeriodic : _bc_to_linop(bc.xlo),
+            p2 ? AMReX.LOPeriodic : _bc_to_linop(bc.ylo),
+            p3 ? AMReX.LOPeriodic : _bc_to_linop(bc.zlo),
+        )
+        hi_bc = (
+            p1 ? AMReX.LOPeriodic : _bc_to_linop(bc.xhi),
+            p2 ? AMReX.LOPeriodic : _bc_to_linop(bc.yhi),
+            p3 ? AMReX.LOPeriodic : _bc_to_linop(bc.zhi),
+        )
+
+        op = AMReX.MLABecLaplacian(grid.amr; ncomp = 1)
+        AMReX.set_domain_bc!(op, lo_bc, hi_bc)
+        AMReX.set_scalars!(op, 1.0, theta * dt)
+        for lev in 0:(nlev - 1)
+            AMReX.set_a_coeffs!(op, lev, 1.0)
+            AMReX.set_b_coeffs!(op, lev, beta_faces[lev + 1])
+            AMReX.set_level_bc!(op, lev, nothing)
+        end
+        mlmg = AMReX.MLMG(op; verbose = 0, max_iter = max_iter)
+
+        GC.@preserve op begin
+            for c in 0:2
+                for lev in 0:(nlev - 1)
+                    u_mf = solver.state_new[lev + 1]
+                    eta_mf = eta_mfs[lev + 1]
+                    r_mf = rhs_mfs[lev + 1]
+                    AMReX.set_val!(sol_mfs[lev + 1], 0.0)
+                    inv_dx = AMReX.inv_cell_size(grid, lev)
+                    inv_dx2 = (
+                        active[1] ? inv_dx[1]^2 : 0.0,
+                        active[2] ? inv_dx[2]^2 : 0.0,
+                        active[3] ? inv_dx[3]^2 : 0.0,
+                    )
+                    AMReX.each_fab(r_mf; tiling = false) do mfi, vbx, r_arr
+                        u_arr = AMReX.array4(u_mf, mfi)
+                        e_arr = AMReX.array4(eta_mf, mfi)
+                        rx, ry, rz = AMReX.bounds(vbx)
+                        ax1, ax2, ax3 = active
+                        @inbounds for k in rz, j in ry, i in rx
+                            ec = e_arr[i, j, k, 1]
+                            bc_v = u_arr[i, j, k, ibx + c]
+                            divf = 0.0
+                            if ax1
+                                ep = 0.5 * (ec + e_arr[i + 1, j, k, 1]) * inv_dx2[1]
+                                em = 0.5 * (ec + e_arr[i - 1, j, k, 1]) * inv_dx2[1]
+                                divf += ep * (u_arr[i + 1, j, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i - 1, j, k, ibx + c])
+                            end
+                            if ax2
+                                ep = 0.5 * (ec + e_arr[i, j + 1, k, 1]) * inv_dx2[2]
+                                em = 0.5 * (ec + e_arr[i, j - 1, k, 1]) * inv_dx2[2]
+                                divf += ep * (u_arr[i, j + 1, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j - 1, k, ibx + c])
+                            end
+                            if ax3
+                                ep = 0.5 * (ec + e_arr[i, j, k + 1, 1]) * inv_dx2[3]
+                                em = 0.5 * (ec + e_arr[i, j, k - 1, 1]) * inv_dx2[3]
+                                divf += ep * (u_arr[i, j, k + 1, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j, k - 1, ibx + c])
+                            end
+                            r_arr[i, j, k, 1] = dt * divf
+                        end
+                    end
+                end
+                res_norm = AMReX.solve!(mlmg, sol_mfs, rhs_mfs; reltol = tol, abstol = 1.0e-14)
+                all_conv &= isfinite(res_norm)
+                for lev in 0:(nlev - 1)
+                    AMReX.copy_from!(db_mfs[lev + 1], sol_mfs[lev + 1], 0, c, 1, 0)
+                end
             end
         end
-    end
 
-    for lev in 0:(nlev - 1)
-        u_mf = solver.state_new[lev + 1]
-        eta_mf = eta_mfs[lev + 1]
-        db_mf = db_mfs[lev + 1]
-        inv_dx = AMReX.inv_cell_size(grid, lev)
-        ix = active[1] ? 0.5 * inv_dx[1] : 0.0
-        iy = active[2] ? 0.5 * inv_dx[2] : 0.0
-        iz = active[3] ? 0.5 * inv_dx[3] : 0.0
-        AMReX.each_fab(u_mf; tiling = false) do mfi, vbx, u_arr
-            e_arr = AMReX.array4(eta_mf, mfi)
-            d_arr = AMReX.array4(db_mf, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            # Pass 1: Ohmic heating from B^n before updating B
-            @inbounds for k in rz, j in ry, i in rx
-                dBz_dy = active[2] ? (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * iy : 0.0
-                dBy_dz = active[3] ? (u_arr[i, j, k + 1, ibx + 1] - u_arr[i, j, k - 1, ibx + 1]) * iz : 0.0
-                dBx_dz = active[3] ? (u_arr[i, j, k + 1, ibx] - u_arr[i, j, k - 1, ibx]) * iz : 0.0
-                dBz_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 2] - u_arr[i - 1, j, k, ibx + 2]) * ix : 0.0
-                dBy_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 1] - u_arr[i - 1, j, k, ibx + 1]) * ix : 0.0
-                dBx_dy = active[2] ? (u_arr[i, j + 1, k, ibx] - u_arr[i, j - 1, k, ibx]) * iy : 0.0
-                jx = dBz_dy - dBy_dz
-                jy = dBx_dz - dBz_dx
-                jz = dBy_dx - dBx_dy
-                j2 = jx * jx + jy * jy + jz * jz
-                u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
+        for lev in 0:(nlev - 1)
+            u_mf = solver.state_new[lev + 1]
+            eta_mf = eta_mfs[lev + 1]
+            db_mf = db_mfs[lev + 1]
+            inv_dx = AMReX.inv_cell_size(grid, lev)
+            ix = active[1] ? 0.5 * inv_dx[1] : 0.0
+            iy = active[2] ? 0.5 * inv_dx[2] : 0.0
+            iz = active[3] ? 0.5 * inv_dx[3] : 0.0
+            AMReX.each_fab(u_mf; tiling = false) do mfi, vbx, u_arr
+                e_arr = AMReX.array4(eta_mf, mfi)
+                d_arr = AMReX.array4(db_mf, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                # Pass 1: Ohmic heating from B^n before updating B
+                @inbounds for k in rz, j in ry, i in rx
+                    dBz_dy = active[2] ? (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * iy : 0.0
+                    dBy_dz = active[3] ? (u_arr[i, j, k + 1, ibx + 1] - u_arr[i, j, k - 1, ibx + 1]) * iz : 0.0
+                    dBx_dz = active[3] ? (u_arr[i, j, k + 1, ibx] - u_arr[i, j, k - 1, ibx]) * iz : 0.0
+                    dBz_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 2] - u_arr[i - 1, j, k, ibx + 2]) * ix : 0.0
+                    dBy_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 1] - u_arr[i - 1, j, k, ibx + 1]) * ix : 0.0
+                    dBx_dy = active[2] ? (u_arr[i, j + 1, k, ibx] - u_arr[i, j - 1, k, ibx]) * iy : 0.0
+                    jx = dBz_dy - dBy_dz
+                    jy = dBx_dz - dBz_dx
+                    jz = dBy_dx - dBx_dy
+                    j2 = jx * jx + jy * jy + jz * jz
+                    u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
+                end
+                # Pass 2: Apply ΔB₁
+                @inbounds for k in rz, j in ry, i in rx
+                    u_arr[i, j, k, ibx] += d_arr[i, j, k, 1]
+                    u_arr[i, j, k, ibx + 1] += d_arr[i, j, k, 2]
+                    u_arr[i, j, k, ibx + 2] += d_arr[i, j, k, 3]
+                end
             end
-            # Pass 2: Apply ΔB₁
-            @inbounds for k in rz, j in ry, i in rx
-                u_arr[i, j, k, ibx] += d_arr[i, j, k, 1]
-                u_arr[i, j, k, ibx + 1] += d_arr[i, j, k, 2]
-                u_arr[i, j, k, ibx + 2] += d_arr[i, j, k, 3]
-            end
+        end
+    finally
+        for i in eachindex(eta_mfs)
+            AMReX.release_scratch_mf!(pool, eta_mfs[i], i - 1, 1, 1)
+        end
+        for i in eachindex(beta_faces)
+            bfx, bfy, bfz = beta_faces[i]
+            AMReX.release_scratch_mf!(pool, bfx, i - 1, 1, 0; dirs = (true, false, false))
+            AMReX.release_scratch_mf!(pool, bfy, i - 1, 1, 0; dirs = (false, true, false))
+            AMReX.release_scratch_mf!(pool, bfz, i - 1, 1, 0; dirs = (false, false, true))
+        end
+        for i in eachindex(sol_mfs)
+            AMReX.release_scratch_mf!(pool, sol_mfs[i], i - 1, 1, 1)
+        end
+        for i in eachindex(rhs_mfs)
+            AMReX.release_scratch_mf!(pool, rhs_mfs[i], i - 1, 1, 0)
+        end
+        for i in eachindex(db_mfs)
+            AMReX.release_scratch_mf!(pool, db_mfs[i], i - 1, 3, 0)
         end
     end
 
