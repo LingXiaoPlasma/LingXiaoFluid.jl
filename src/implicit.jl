@@ -738,6 +738,8 @@ function advance_implicit!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
         u_pert = MPIDistVector(zeros(Float64, n_dof))
         g_vec = MPIDistVector(zeros(Float64, n_dof))
 
+        du = MPIDistVector(zeros(Float64, n_dof))
+        gmres_ws = _krylov_gmres_workspace(n_dof, g_vec)
         bilu_zbuf = Float64[]
         bilu_tmp1 = zeros(Float64, nv)
         bilu_tmp2 = zeros(Float64, nv)
@@ -754,7 +756,7 @@ function advance_implicit!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
             gnorm < 1.0e-12 && break
 
             u_cur_scale = max(1.0, norm(u_cur))
-            du, stats = let u_cur_scale = u_cur_scale, eff_dt = eff_dt,
+            niter, solved = let u_cur_scale = u_cur_scale, eff_dt = eff_dt,
                     u_cur = u_cur, r_cur = r_cur, u_pert = u_pert, r_pert = r_pert
                 function jv!(y::AbstractVector{Float64}, v::AbstractVector{Float64})
                     vnorm = norm(v)
@@ -769,22 +771,28 @@ function advance_implicit!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
                     return y
                 end
 
-                J_op = LinearOperator(Float64, n_dof, n_dof, false, false, jv!)
+                J_op = _MatrixFreeOp(n_dof, jv!)
                 if solver.solver_cfg.use_bilu
                     unpack_state!(solver.state_new, u_cur)
                     fill_ghost_cells!(solver, solver.time + dt)
                     bilu_fabs = _build_bilu0_preconditioner(solver, eff_dt, mask_mfs)
-                    M_op = LinearOperator(
-                        Float64, n_dof, n_dof, false, false,
+                    M_op = _MatrixFreeOp(
+                        n_dof,
                         (y, x) -> _apply_bilu0!(y, x, bilu_fabs, bilu_zbuf, bilu_tmp1, bilu_tmp2, nv),
                     )
-                    Krylov.gmres(J_op, g_vec; N = M_op, rtol = lin_rtol, atol = lin_atol, itmax = max_gmres)
+                    _krylov_gmres_solve!(
+                        du, J_op, g_vec;
+                        ws = gmres_ws, N = M_op, rtol = lin_rtol, atol = lin_atol, itmax = max_gmres,
+                    )
                 else
-                    Krylov.gmres(J_op, g_vec; rtol = lin_rtol, atol = lin_atol, itmax = max_gmres)
+                    _krylov_gmres_solve!(
+                        du, J_op, g_vec;
+                        ws = gmres_ws, rtol = lin_rtol, atol = lin_atol, itmax = max_gmres,
+                    )
                 end
             end
-            total_gmres += stats.niter
-            converged &= stats.solved
+            total_gmres += niter
+            converged &= solved
             @. u_cur += du
             norm(du) / max(1.0, norm(u_cur)) < tol && break
         end

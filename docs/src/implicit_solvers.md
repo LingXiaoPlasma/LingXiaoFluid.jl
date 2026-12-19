@@ -9,10 +9,12 @@ $$(I - \theta \Delta t \nabla \cdot (\eta \nabla)) \Delta \mathbf{B}_1 = \Delta 
 followed by local Ohmic heating $\Delta P += (\gamma - 1) \Delta t \, \eta |\nabla \times \mathbf{B}_1|^2$.
 Select the backend via `SolverConfig(semi_impl_solver = ...)`:
 
-- `:gmres` (default): matrix-free `Krylov.gmres` with variable-coefficient Jacobi preconditioning and MPI reductions via `MPIDistVector`.
+- `:gmres` (default): matrix-free `Krylov.gmres` with variable-coefficient Jacobi preconditioning and MPI reductions via `MPIDistVector`. Load `using Krylov` to activate the `LingXiaoFluidKrylovExt` extension (not required for `:mlmg`).
 - `:mlmg`: multi-level composite AMReX `MLABecLaplacian` + `MLMG` solver across the entire AMR hierarchy.
 
 ## Implicit Newton-Krylov (`advance_implicit!`)
+
+Requires `using Krylov` to load `LingXiaoFluidKrylovExt`.
 
 - **Block-ILU(0) (`use_bilu = true`)**: per-FAB structured 7-point block ILU(0) preconditioner assembled
   from first-order Rusanov flux Jacobians with full conservative-to-pressure transformation.

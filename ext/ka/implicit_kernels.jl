@@ -1355,6 +1355,8 @@ function LF._gpu_advance_implicit!(
         g_vec = AMReX.GenericMPIDistVector(KA.zeros(backend, Float64, n_dof))
 
         invD_dev = solver.solver_cfg.use_bilu ? KA.zeros(backend, Float64, nv, nv, max(1, n_cells)) : nothing
+        du = similar(g_vec)
+        gmres_ws = LF._krylov_gmres_workspace(n_dof, g_vec)
         lin_rtol = 0.01 * tol
         lin_atol = min(gnorm_tol, lin_rtol)
         tab_b0 = _needs_tabulated_b0(solver.phys)
@@ -1370,7 +1372,7 @@ function LF._gpu_advance_implicit!(
                 gnorm < gnorm_tol && break
 
                 u_cur_scale = max(1.0, norm(u_cur))
-                du, stats = let u_cur_scale = u_cur_scale, eff_dt = eff_dt,
+                niter, solved = let u_cur_scale = u_cur_scale, eff_dt = eff_dt,
                         u_cur = u_cur, r_cur = r_cur, u_pert = u_pert, r_pert = r_pert
                     function jv!(y::AbstractVector{Float64}, v::AbstractVector{Float64})
                         vnorm = norm(v)
@@ -1387,7 +1389,7 @@ function LF._gpu_advance_implicit!(
                         return y
                     end
 
-                    J_op = LinearOperator(Float64, n_dof, n_dof, false, false, jv!)
+                    J_op = LF._MatrixFreeOp(n_dof, jv!)
                     if solver.solver_cfg.use_bilu
                         unpack_state!(solver.state_new, u_cur)
                         LF.fill_ghost_cells!(solver, solver.time + dt)
@@ -1415,8 +1417,8 @@ function LF._gpu_advance_implicit!(
                                 )
                             end
                         end
-                        M_op = LinearOperator(
-                            Float64, n_dof, n_dof, false, false,
+                        M_op = LF._MatrixFreeOp(
+                            n_dof,
                             (y, x) -> begin
                                 if n_cells > 0
                                     _apply_block_jacobi_kernel!(backend)(
@@ -1427,13 +1429,19 @@ function LF._gpu_advance_implicit!(
                                 return y
                             end,
                         )
-                        Krylov.gmres(J_op, g_vec; N = M_op, rtol = lin_rtol, atol = lin_atol, itmax = max_gmres)
+                        LF._krylov_gmres_solve!(
+                            du, J_op, g_vec;
+                            ws = gmres_ws, N = M_op, rtol = lin_rtol, atol = lin_atol, itmax = max_gmres,
+                        )
                     else
-                        Krylov.gmres(J_op, g_vec; rtol = lin_rtol, atol = lin_atol, itmax = max_gmres)
+                        LF._krylov_gmres_solve!(
+                            du, J_op, g_vec;
+                            ws = gmres_ws, rtol = lin_rtol, atol = lin_atol, itmax = max_gmres,
+                        )
                     end
                 end
-                total_gmres += stats.niter
-                converged &= stats.solved
+                total_gmres += niter
+                converged &= solved
                 du_data = _gvec_data(du)
                 @. u_cur.data += du_data
                 norm(du) / max(1.0, norm(u_cur)) < tol && break

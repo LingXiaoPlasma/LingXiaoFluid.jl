@@ -5,6 +5,7 @@ using LingXiaoBase: BoxShape
 using LingXiaoFluid
 using Exosphere
 using IonosphereElectrodynamics
+using Krylov
 using MagnetostaticsCore
 
 function _mf_to_host_array(mf::AMReX.JlMultiFab)::Array{Float64, 4}

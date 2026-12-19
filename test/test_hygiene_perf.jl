@@ -1,3 +1,4 @@
+using Krylov
 using LingXiaoTest
 
 @testset "Code Quality & Hygiene (LingXiaoTest)" begin

@@ -4,6 +4,7 @@
 using Test
 using StaticArrays
 using AMReX
+using Krylov
 using LingXiaoFluid
 
 AMReX.amrex_init(false)

@@ -11,30 +11,21 @@ using AMReX: AMReX, MPIDistVector, ScratchMultiFabPool, build_amrcore, cache_lev
     cell_center, face_box_array, invalidate_scratch_pool!, n_levels, with_scratch_mf!,
     write_plotfile
 import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_face_mf
-using Exosphere: Exosphere
-using IonosphereElectrodynamics: AbstractIonosphereFieldModel, DipoleFieldModel, IonosphereSolver,
-    eval_B0, eval_ionosphere_u_exb, ionosphere_field_view, map_fac_sample_point, solve_ionosphere!
-using Krylov: Krylov
-using LinearAlgebra: I, issuccess, lu, mul!, norm
-using LinearOperators: LinearOperator
-using LingXiaoBase: AbstractAMReXGrid, AbstractCallback, AbstractGeoShape, AbstractPlasmaSimulation,
-    AbstractPlasmaUnits, AbstractTimedObject, AbstractUnitSystem, Bit, BoxShape, LingXiaoBase,
-    MhdUnits, NormalizedUnits, PlanetaryMhdUnits, QUANTITY_KINDS, ShellShape, SphereShape,
-    cell_volume, contains_point, in_expanded_buffer, inv_cell_volume, mark_region_bits!,
-    register_refine_shape!, step!, to_code, to_physical
+using LinearAlgebra: LinearAlgebra, I, issuccess, lu, mul!, norm
+using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractTimedObject, AbstractUnitSystem,
+    Bit, BoxShape, LingXiaoBase, MhdUnits, NormalizedUnits, PlanetaryMhdUnits, QUANTITY_KINDS,
+    ShellShape, SphereShape, cell_volume, contains_point, inv_cell_volume,
+    mark_region_bits!, register_refine_shape!, step!, to_code, to_physical
 import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, rebuild_status_masks!,
     update_cell_status!
 using LingXiaoIO: LingXiaoIO
 using MagnetostaticsCore: AbstractMagneticField
-using PlasmaPopulations: C_SI, E_SI, KB_SI, ME_SI, MP_SI, MU0_SI
 using PrecompileTools: @setup_workload, @compile_workload
 using Printf: @printf
 using StaticArrays: MVector, SMatrix, SVector
 using TimerOutputs: TimerOutput, @timeit, get_timer, print_timer, reset_timer!
-import Unitful
 
 include("config.jl")
-include("units.jl")
 include("equations.jl")
 include("grid.jl")
 include("reconstruction.jl")

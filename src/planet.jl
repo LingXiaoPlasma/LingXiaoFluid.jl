@@ -24,6 +24,9 @@ function (sw::SolarWindTable{NV})(x::Float64, y::Float64, z::Float64, t::Float64
     return (1.0 - alpha) * sw.states[idx] + alpha * sw.states[idx + 1]
 end
 
+const _MP_SI = 1.67262192369e-27
+const _KB_SI = 1.380649e-23
+
 """
     read_solar_wind_file(filename::AbstractString, phys::MhdPhysics{MhdEq}, units::AbstractUnitSystem = NormalizedUnits();
                          temp_is_pressure::Bool = false) -> SolarWindTable{8}
@@ -57,19 +60,19 @@ function read_solar_wind_file(
         ux = parse(Float64, parts[5]); uy = parse(Float64, parts[6]); uz = parse(Float64, parts[7])
         n_cc = parse(Float64, parts[8]); col9 = parse(Float64, parts[9])
         rho = n_cc
-        p = temp_is_pressure ? col9 : (n_cc * 1.0e6 * KB_SI * col9)
+        p = temp_is_pressure ? col9 : (n_cc * 1.0e6 * _KB_SI * col9)
         if units isa MhdUnits
-            t = to_code(units, t * Unitful.u"s", :time)
-            bx = to_code(units, bx * Unitful.u"nT", :magnetic)
-            by = to_code(units, by * Unitful.u"nT", :magnetic)
-            bz = to_code(units, bz * Unitful.u"nT", :magnetic)
-            ux = to_code(units, ux * Unitful.u"km/s", :velocity)
-            uy = to_code(units, uy * Unitful.u"km/s", :velocity)
-            uz = to_code(units, uz * Unitful.u"km/s", :velocity)
+            t = to_code(units, t, :time)
+            bx = to_code(units, bx * 1.0e-9, :magnetic)
+            by = to_code(units, by * 1.0e-9, :magnetic)
+            bz = to_code(units, bz * 1.0e-9, :magnetic)
+            ux = to_code(units, ux * 1.0e3, :velocity)
+            uy = to_code(units, uy * 1.0e3, :velocity)
+            uz = to_code(units, uz * 1.0e3, :velocity)
             n_si = n_cc * 1.0e6
-            rho = to_code(units, n_si * MP_SI * Unitful.u"kg/m^3", :density)
-            p_si = temp_is_pressure ? col9 : (n_si * KB_SI * col9)
-            p = to_code(units, p_si * Unitful.u"Pa", :pressure)
+            rho = to_code(units, n_si * _MP_SI, :density)
+            p_si = temp_is_pressure ? col9 : (n_si * _KB_SI * col9)
+            p = to_code(units, p_si, :pressure)
         end
         w = SVector{8, Float64}(rho, ux, uy, uz, bx, by, bz, p)
         push!(times, t)

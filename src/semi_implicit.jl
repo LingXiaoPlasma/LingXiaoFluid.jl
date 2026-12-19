@@ -1,6 +1,43 @@
 # Semi-Implicit Resistivity Solver
-# Supports both matrix-free Krylov.jl GMRES and multi-level AMReX MLMG (MLABecLaplacian)
-# for uniform, Spitzer, and anomalous variable resistivity models.
+# Supports both matrix-free Krylov.jl GMRES (via LingXiaoFluidKrylovExt) and
+# multi-level AMReX MLMG (MLABecLaplacian) for uniform, Spitzer, and anomalous models.
+
+struct _MatrixFreeOp{F}
+    n::Int
+    f!::F
+end
+
+Base.size(op::_MatrixFreeOp) = (op.n, op.n)
+Base.size(op::_MatrixFreeOp, d::Integer) = d <= 2 ? op.n : 1
+Base.eltype(::_MatrixFreeOp) = Float64
+LinearAlgebra.mul!(y::AbstractVector, op::_MatrixFreeOp, x::AbstractVector) = op.f!(y, x)
+
+function _krylov_ext_missing(fn::AbstractString)
+    throw(
+        ArgumentError(
+            "`LingXiaoFluid.$fn` requires `Krylov` (`using Krylov`) to load `LingXiaoFluidKrylovExt`.",
+        ),
+    )
+end
+
+@noinline function _krylov_gmres_workspace(n::Int, b)
+    ext = Base.get_extension(LingXiaoFluid, :LingXiaoFluidKrylovExt)
+    ext === nothing && _krylov_ext_missing("advance_implicit! / semi-implicit GMRES")
+    return ext._create_gmres_workspace(n, b)
+end
+
+@noinline function _krylov_gmres_solve!(
+        sol_out, A_op, b;
+        ws = nothing, M = I, N = I,
+        rtol::Float64 = 1.0e-6, atol::Float64 = 1.0e-12, itmax::Int = 100,
+    )::Tuple{Int, Bool}
+    ext = Base.get_extension(LingXiaoFluid, :LingXiaoFluidKrylovExt)
+    ext === nothing && _krylov_ext_missing("advance_implicit! / semi-implicit GMRES")
+    return ext._gmres_solve!(
+        sol_out, A_op, b;
+        ws = ws, M = M, N = N, rtol = rtol, atol = atol, itmax = itmax,
+    )
+end
 
 @inline _vec_data(v::MPIDistVector) = v.data
 @inline _vec_data(v::Vector{Float64}) = v
@@ -281,10 +318,15 @@ function _semi_implicit_gmres!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <
                     return y
                 end
 
-                M_op = LinearOperator(Float64, n_dof, n_dof, true, true, (y, x) -> (@. y = inv_diag * x))
-                A_op = LinearOperator(Float64, n_dof, n_dof, true, true, matvec!)
+                M_op = _MatrixFreeOp(n_dof, (y, x) -> (@. y = inv_diag * x))
+                A_op = _MatrixFreeOp(n_dof, matvec!)
 
-                sol, stats = Krylov.gmres(A_op, rhs; M = M_op, rtol = tol, atol = 1.0e-14, itmax = max_iter)
+                sol = MPIDistVector(zeros(Float64, n_dof))
+                ws = _krylov_gmres_workspace(n_dof, rhs)
+                niter, solved = _krylov_gmres_solve!(
+                    sol, A_op, rhs;
+                    ws = ws, M = M_op, rtol = tol, atol = 1.0e-14, itmax = max_iter,
+                )
                 sol_data = _vec_data(sol)
 
                 idx_ref[] = 0
@@ -298,7 +340,7 @@ function _semi_implicit_gmres!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <
                     )
                 end
 
-                return (stats.niter, stats.solved)
+                return (niter, solved)
             end
         end
         total_iters += lev_iters

@@ -5,8 +5,6 @@ using Adapt
 using Atomix
 using StaticArrays: SVector, MVector, SMatrix
 using LinearAlgebra: I, norm
-using Krylov
-using LinearOperators: LinearOperator
 using AMReX
 using LingXiaoBase
 using LingXiaoFluid

@@ -1,3 +1,5 @@
+using Krylov
+
 @testset "Phase 3: MultiIon, FiveMoment, Semi-Implicit, Implicit, Diagnostics, PARAM.in & FLEKS Coupling" begin
     @testset "MultiIonPeEq (2-fluid H+ / O+ + Pe)" begin
         grid = FluidGrid(GridConfig(n_cells = (24, 1, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0), is_periodic = (true, true, true)))
@@ -113,7 +115,7 @@
             p_sw = MhdPhysics(MhdEq)
             tbl_T = read_solar_wind_file(swpath, p_sw, u_sw)
             @test length(tbl_T.times) == 2
-            p_si_expected = 5.0e6 * LingXiaoFluid.KB_SI * 1.0e5
+            p_si_expected = 5.0e6 * LingXiaoFluid._KB_SI * 1.0e5
             @test to_physical(u_sw, cons_to_prim(p_sw, tbl_T.states[1])[iP(MhdEq)], :pressure) ≈ p_si_expected rtol = 1.0e-10
             tbl_P = read_solar_wind_file(swpath, p_sw, u_sw; temp_is_pressure = true)
             @test to_physical(u_sw, cons_to_prim(p_sw, tbl_P.states[1])[iP(MhdEq)], :pressure) ≈ 1.0e5 rtol = 1.0e-10
