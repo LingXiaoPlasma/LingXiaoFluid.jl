@@ -1,6 +1,8 @@
+<img align="right" src="docs/src/assets/logo.svg" alt="LingXiaoPlasma logo" width="110">
+
 # LingXiaoFluid.jl
 
-Hybrid Julia + C++ AMReX fluid and magnetohydrodynamics (MHD) solver built on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl) and mirroring the architecture of [`LingXiaoPIC.jl`](https://github.com/LingXiaoPlasma/LingXiaoPIC.jl) and the C++ `FLX` / BATS-R-US algorithms.
+Hybrid Julia + C++ AMReX fluid and magnetohydrodynamics (MHD) solver (**灵鸮 / 凌霄**, *Língxiāo*) built on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl) and mirroring the architecture of [`LingXiaoPIC.jl`](https://github.com/LingXiaoPlasma/LingXiaoPIC.jl) and the C++ `FLX` / BATS-R-US algorithms.
 
 ## Key Features
 

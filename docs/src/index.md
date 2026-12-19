@@ -1,6 +1,6 @@
 # LingXiaoFluid.jl
 
-`LingXiaoFluid.jl` is a block-structured AMR multi-fluid and magnetohydrodynamics (MHD) solver
+`LingXiaoFluid.jl` (**灵鸮 / 凌霄**, *Língxiāo*) is a block-structured AMR multi-fluid and magnetohydrodynamics (MHD) solver
 built on `AMReX.jl` and the shared `LingXiaoPlasma` ecosystem (`LingXiaoBase.jl`,
 `MagnetostaticsCore.jl`, `IonosphereElectrodynamics.jl`, `Exosphere.jl`, `LingXiaoIO.jl`).
 
