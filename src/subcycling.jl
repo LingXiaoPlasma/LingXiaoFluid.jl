@@ -37,15 +37,7 @@ function advance_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Float64, dt
     # Stage weights for flux register accumulation
     for i_stage in 1:n_stage
         stage = StageInfo(i_stage, n_stage, is_half, is_ta)
-        t_stage = time
-        if is_half && n_stage == 2 && i_stage == 2
-            t_stage = time + 0.5 * dt
-        elseif !is_half && i_stage == 2
-            t_stage = time + dt
-        elseif !is_half && n_stage == 3 && i_stage == 3
-            t_stage = time + 0.5 * dt
-        end
-        dt_stage = (is_half && n_stage == 2 && i_stage == 1) ? (0.5 * dt) : dt
+        t_stage, dt_stage = _stage_time_and_dt(time, dt, stage)
 
         fill_ghost_cells_subcycled!(solver, lev, t_stage)
         compute_fluxes_level!(solver, lev)

@@ -73,9 +73,6 @@ function _compute_cell_eta_level!(
     geom = AMReX.geometry(grid, lev)
     active = grid.active_dirs
     inv_dx = AMReX.inv_cell_size(grid, lev)
-    ix = active[1] ? 0.5 * inv_dx[1] : 0.0
-    iy = active[2] ? 0.5 * inv_dx[2] : 0.0
-    iz = active[3] ? 0.5 * inv_dx[3] : 0.0
     irho = iRho(Eq)
     ip = iP(Eq)
     ibx = iBx(Eq)
@@ -87,14 +84,8 @@ function _compute_cell_eta_level!(
         @inbounds for k in rz, j in ry, i in rx
             rho = max(1.0e-30, u_arr[i, j, k, irho])
             p = max(1.0e-30, u_arr[i, j, k, ip])
-            dBz_dy = active[2] ? (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * iy : 0.0
-            dBy_dz = active[3] ? (u_arr[i, j, k + 1, ibx + 1] - u_arr[i, j, k - 1, ibx + 1]) * iz : 0.0
-            dBx_dz = active[3] ? (u_arr[i, j, k + 1, ibx] - u_arr[i, j, k - 1, ibx]) * iz : 0.0
-            dBz_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 2] - u_arr[i - 1, j, k, ibx + 2]) * ix : 0.0
-            dBy_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 1] - u_arr[i - 1, j, k, ibx + 1]) * ix : 0.0
-            dBx_dy = active[2] ? (u_arr[i, j + 1, k, ibx] - u_arr[i, j - 1, k, ibx]) * iy : 0.0
-            jmag = hypot(dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy)
-            e_arr[i, j, k, 1] = eval_resistivity(rmodel, rho, p, jmag)
+            jx, jy, jz = _centered_curl_b(u_arr, i, j, k, ibx, ibx + 1, ibx + 2, inv_dx, active)
+            e_arr[i, j, k, 1] = eval_resistivity(rmodel, rho, p, hypot(jx, jy, jz))
         end
     end
     AMReX.fill_boundary!(eta_mf, geom)
@@ -211,15 +202,7 @@ function _apply_resist_vec_update_fab!(
     # Pass 1: Ohmic heating from B^n before updating B (avoids in-place stencil race)
     @inbounds for k in rz, j in ry, i in rx
         if Bit.is_true_leaf(cs_arr[i, j, k, 1])
-            dBz_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * inv_dx[2] : 0.0
-            dBy_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, ibx + 1] - u_arr[i, j, k - 1, ibx + 1]) * inv_dx[3] : 0.0
-            dBx_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, ibx] - u_arr[i, j, k - 1, ibx]) * inv_dx[3] : 0.0
-            dBz_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, ibx + 2] - u_arr[i - 1, j, k, ibx + 2]) * inv_dx[1] : 0.0
-            dBy_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, ibx + 1] - u_arr[i - 1, j, k, ibx + 1]) * inv_dx[1] : 0.0
-            dBx_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, ibx] - u_arr[i, j - 1, k, ibx]) * inv_dx[2] : 0.0
-            jx = dBz_dy - dBy_dz
-            jy = dBx_dz - dBz_dx
-            jz = dBy_dx - dBx_dy
+            jx, jy, jz = _centered_curl_b(u_arr, i, j, k, ibx, ibx + 1, ibx + 2, inv_dx, active)
             j2 = jx * jx + jy * jy + jz * jz
             u_arr[i, j, k, ip] += gm1_dt * eta_arr[i, j, k, 1] * j2
         end
@@ -495,24 +478,13 @@ function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <:
             eta_mf = eta_mfs[lev + 1]
             db_mf = db_mfs[lev + 1]
             inv_dx = AMReX.inv_cell_size(grid, lev)
-            ix = active[1] ? 0.5 * inv_dx[1] : 0.0
-            iy = active[2] ? 0.5 * inv_dx[2] : 0.0
-            iz = active[3] ? 0.5 * inv_dx[3] : 0.0
             AMReX.each_fab(u_mf; tiling = false) do mfi, vbx, u_arr
                 e_arr = AMReX.array4(eta_mf, mfi)
                 d_arr = AMReX.array4(db_mf, mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
                 # Pass 1: Ohmic heating from B^n before updating B
                 @inbounds for k in rz, j in ry, i in rx
-                    dBz_dy = active[2] ? (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * iy : 0.0
-                    dBy_dz = active[3] ? (u_arr[i, j, k + 1, ibx + 1] - u_arr[i, j, k - 1, ibx + 1]) * iz : 0.0
-                    dBx_dz = active[3] ? (u_arr[i, j, k + 1, ibx] - u_arr[i, j, k - 1, ibx]) * iz : 0.0
-                    dBz_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 2] - u_arr[i - 1, j, k, ibx + 2]) * ix : 0.0
-                    dBy_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 1] - u_arr[i - 1, j, k, ibx + 1]) * ix : 0.0
-                    dBx_dy = active[2] ? (u_arr[i, j + 1, k, ibx] - u_arr[i, j - 1, k, ibx]) * iy : 0.0
-                    jx = dBz_dy - dBy_dz
-                    jy = dBx_dz - dBz_dx
-                    jz = dBy_dx - dBx_dy
+                    jx, jy, jz = _centered_curl_b(u_arr, i, j, k, ibx, ibx + 1, ibx + 2, inv_dx, active)
                     j2 = jx * jx + jy * jy + jz * jz
                     u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
                 end

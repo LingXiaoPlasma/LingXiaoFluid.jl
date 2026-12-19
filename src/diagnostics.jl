@@ -112,16 +112,7 @@ function _ground_mag_fab(
         dist2 = rx_s * rx_s + ry_s * ry_s + rz_s * rz_s
         dist2 < 1.0e-12 && continue
 
-        dBz_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, iBz(Eq)] - u_arr[i, j - 1, k, iBz(Eq)]) * inv_dx[2] : 0.0
-        dBy_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, iBy(Eq)] - u_arr[i, j, k - 1, iBy(Eq)]) * inv_dx[3] : 0.0
-        dBx_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, iBx(Eq)] - u_arr[i, j, k - 1, iBx(Eq)]) * inv_dx[3] : 0.0
-        dBz_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, iBz(Eq)] - u_arr[i - 1, j, k, iBz(Eq)]) * inv_dx[1] : 0.0
-        dBy_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, iBy(Eq)] - u_arr[i - 1, j, k, iBy(Eq)]) * inv_dx[1] : 0.0
-        dBx_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, iBx(Eq)] - u_arr[i, j - 1, k, iBx(Eq)]) * inv_dx[2] : 0.0
-
-        jx = dBz_dy - dBy_dz
-        jy = dBx_dz - dBz_dx
-        jz = dBy_dx - dBx_dy
+        jx, jy, jz = _centered_curl_b(u_arr, i, j, k, iBx(Eq), iBy(Eq), iBz(Eq), inv_dx, active)
 
         fac = inv4pi_dV / (dist2 * sqrt(dist2))
         dbx += fac * (jy * rz_s - jz * ry_s)

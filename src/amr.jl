@@ -76,9 +76,7 @@ function regrid!(solver::FluidSolver{Eq}, time::Float64) where {Eq}
                     do_grad = (thresh > 0.0)
                     if lev < old_nlev && (do_grad || has_curl_b_tag || has_lohner_tag)
                         umf = old_states[lev + 1]
-                        inv_2dx = active[1] ? 0.5 / dx[1] : 0.0
-                        inv_2dy = active[2] ? 0.5 / dx[2] : 0.0
-                        inv_2dz = active[3] ? 0.5 / dx[3] : 0.0
+                        inv_dx = AMReX.inv_cell_size(grid, lev)
                         bx_i = use_b(Eq) ? iBx(Eq) : 1
                         by_i = use_b(Eq) ? iBy(Eq) : 1
                         bz_i = use_b(Eq) ? iBz(Eq) : 1
@@ -102,14 +100,8 @@ function regrid!(solver::FluidSolver{Eq}, time::Float64) where {Eq}
                                     end
                                 end
                                 if !tagged && has_curl_b_tag
-                                    dBz_dy = active[2] ? (uarr[i, j + 1, k, bz_i] - uarr[i, j - 1, k, bz_i]) * inv_2dy : 0.0
-                                    dBy_dz = active[3] ? (uarr[i, j, k + 1, by_i] - uarr[i, j, k - 1, by_i]) * inv_2dz : 0.0
-                                    dBx_dz = active[3] ? (uarr[i, j, k + 1, bx_i] - uarr[i, j, k - 1, bx_i]) * inv_2dz : 0.0
-                                    dBz_dx = active[1] ? (uarr[i + 1, j, k, bz_i] - uarr[i - 1, j, k, bz_i]) * inv_2dx : 0.0
-                                    dBy_dx = active[1] ? (uarr[i + 1, j, k, by_i] - uarr[i - 1, j, k, by_i]) * inv_2dx : 0.0
-                                    dBx_dy = active[2] ? (uarr[i, j + 1, k, bx_i] - uarr[i, j - 1, k, bx_i]) * inv_2dy : 0.0
-                                    jmag = hypot(dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy)
-                                    jmag >= curl_b_thresh && (tagged = true)
+                                    jx, jy, jz = _centered_curl_b(uarr, i, j, k, bx_i, by_i, bz_i, inv_dx, active)
+                                    hypot(jx, jy, jz) >= curl_b_thresh && (tagged = true)
                                 end
                                 if !tagged && has_lohner_tag
                                     for lv in lohner_vars_vec
@@ -158,47 +150,11 @@ function regrid!(solver::FluidSolver{Eq}, time::Float64) where {Eq}
             nfc = nface_comp(solver.phys)
             ng = grid.config.n_ghost
 
-            new_state = Vector{AMReX.JlMultiFabAllocated}(undef, new_nlev)
-            new_old = Vector{AMReX.JlMultiFabAllocated}(undef, new_nlev)
-            new_fluxes = Vector{NTuple{3, AMReX.JlMultiFabAllocated}}(undef, new_nlev)
-            new_regs = AMReX.JlYAFluxRegisterAllocated[]
-            new_face_B = NTuple{3, AMReX.JlMultiFabAllocated}[]
-            new_face_B_old = NTuple{3, AMReX.JlMultiFabAllocated}[]
-            new_edge_E = NTuple{3, AMReX.JlMultiFabAllocated}[]
-            new_edge_regs = AMReX.JlEdgeFluxRegisterAllocated[]
-            ng_flux = use_ct ? 1 : 0
+            new_state, new_old, new_fluxes, new_regs,
+                new_face_B, new_face_B_old, new_edge_E, new_edge_regs =
+                _allocate_level_hierarchy(grid, Eq, solver.phys, use_ct)
 
             for lev in 0:(new_nlev - 1)
-                new_state[lev + 1] = allocate_cell_mf(grid, lev, nv, ng)
-                new_old[lev + 1] = allocate_cell_mf(grid, lev, nv, ng)
-                new_fluxes[lev + 1] = (
-                    allocate_face_mf(grid, lev, 1, nfc, ng_flux),
-                    allocate_face_mf(grid, lev, 2, nfc, ng_flux),
-                    allocate_face_mf(grid, lev, 3, nfc, ng_flux),
-                )
-                if use_ct
-                    push!(
-                        new_face_B, (
-                            allocate_face_mf(grid, lev, 1, 1, 1),
-                            allocate_face_mf(grid, lev, 2, 1, 1),
-                            allocate_face_mf(grid, lev, 3, 1, 1),
-                        )
-                    )
-                    push!(
-                        new_face_B_old, (
-                            allocate_face_mf(grid, lev, 1, 1, 1),
-                            allocate_face_mf(grid, lev, 2, 1, 1),
-                            allocate_face_mf(grid, lev, 3, 1, 1),
-                        )
-                    )
-                    push!(
-                        new_edge_E, (
-                            allocate_edge_mf(grid, lev, 1, 1, 0),
-                            allocate_edge_mf(grid, lev, 2, 1, 0),
-                            allocate_edge_mf(grid, lev, 3, 1, 0),
-                        )
-                    )
-                end
                 new_geom = AMReX.geometry(grid, lev)
                 if lev == 0
                     AMReX.parallel_copy_from!(new_state[1], old_states[1], 0, 0, nv, 0, 0, new_geom)
@@ -240,13 +196,6 @@ function regrid!(solver::FluidSolver{Eq}, time::Float64) where {Eq}
                     end
                 end
                 AMReX.copy_from!(new_old[lev + 1], new_state[lev + 1], 0, 0, nv, 0)
-            end
-
-            for lev in 1:(new_nlev - 1)
-                push!(new_regs, AMReX.YAFluxRegister(grid.amr, lev, nflux(Eq)))
-                if use_ct
-                    push!(new_edge_regs, AMReX.EdgeFluxRegister(grid.amr, lev, 1))
-                end
             end
 
             solver.state_new = new_state

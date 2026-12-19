@@ -502,3 +502,14 @@ end
     fab_idx = rem2 ÷ max_nz + 1
     return (tx0, ty0, tz0, fab_idx)
 end
+
+@inline function _decode_fab_xyz(tx::Int, ty::Int, zf::Int, max_nz::Int, entries)
+    fab_idx = (zf - 1) ÷ max_nz + 1
+    tz = (zf - 1) % max_nz + 1
+    e = @inbounds entries[fab_idx]
+    valid = tx <= Int(e.valid_dims[1]) && ty <= Int(e.valid_dims[2]) && tz <= Int(e.valid_dims[3])
+    i = Int(e.valid_lo[1]) + tx - 1
+    j = Int(e.valid_lo[2]) + ty - 1
+    k = Int(e.valid_lo[3]) + tz - 1
+    return (fab_idx, e, i, j, k, valid)
+end

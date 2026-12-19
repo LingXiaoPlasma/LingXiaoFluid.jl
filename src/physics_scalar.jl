@@ -36,6 +36,19 @@ end
 
 @inline rk_old_weight(st::StageInfo)::Float64 = rk_old_weight(Float64, st)
 
+@inline function _stage_time_and_dt(t0::Float64, dt::Float64, stage::StageInfo)::Tuple{Float64, Float64}
+    t_stage = t0
+    if stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 2
+        t_stage = t0 + 0.5 * dt
+    elseif !stage.is_half_step && stage.i_stage == 2
+        t_stage = t0 + dt
+    elseif !stage.is_half_step && stage.n_stage == 3 && stage.i_stage == 3
+        t_stage = t0 + 0.5 * dt
+    end
+    dt_stage = (stage.is_half_step && stage.n_stage == 2 && stage.i_stage == 1) ? (0.5 * dt) : dt
+    return (t_stage, dt_stage)
+end
+
 """
     ScalarPhysics(; velocity=(1.0, 0.0, 0.0))
 

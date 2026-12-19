@@ -548,16 +548,7 @@ end
                     rz_s = station_xyz[3] - zc
                     dist2 = rx_s * rx_s + ry_s * ry_s + rz_s * rz_s
                     if dist2 >= 1.0e-12
-                        u_arr = ue.arr
-                        dBz_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, LF.iBz(Eq)] - u_arr[i, j - 1, k, LF.iBz(Eq)]) * inv_dx[2] : 0.0
-                        dBy_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, LF.iBy(Eq)] - u_arr[i, j, k - 1, LF.iBy(Eq)]) * inv_dx[3] : 0.0
-                        dBx_dz = active[3] ? 0.5 * (u_arr[i, j, k + 1, LF.iBx(Eq)] - u_arr[i, j, k - 1, LF.iBx(Eq)]) * inv_dx[3] : 0.0
-                        dBz_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, LF.iBz(Eq)] - u_arr[i - 1, j, k, LF.iBz(Eq)]) * inv_dx[1] : 0.0
-                        dBy_dx = active[1] ? 0.5 * (u_arr[i + 1, j, k, LF.iBy(Eq)] - u_arr[i - 1, j, k, LF.iBy(Eq)]) * inv_dx[1] : 0.0
-                        dBx_dy = active[2] ? 0.5 * (u_arr[i, j + 1, k, LF.iBx(Eq)] - u_arr[i, j - 1, k, LF.iBx(Eq)]) * inv_dx[2] : 0.0
-                        jx = dBz_dy - dBy_dz
-                        jy = dBx_dz - dBz_dx
-                        jz = dBy_dx - dBx_dy
+                        jx, jy, jz = LF._centered_curl_b(ue.arr, i, j, k, LF.iBx(Eq), LF.iBy(Eq), LF.iBz(Eq), inv_dx, active)
                         fac = inv4pi_dV / (dist2 * sqrt(dist2))
                         dbx += fac * (jy * rz_s - jz * ry_s)
                         dby += fac * (jz * rx_s - jx * rz_s)

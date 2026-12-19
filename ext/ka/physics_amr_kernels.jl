@@ -238,16 +238,7 @@ end
         half = FT(0.5)
         z0 = zero(FT)
         tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
-        dBz_dy = active[2] ? half * (@inbounds(arr[i, j + 1, k, LF.iBz(Eq)]) - @inbounds(arr[i, j - 1, k, LF.iBz(Eq)])) * inv_dx[2] : z0
-        dBy_dz = active[3] ? half * (@inbounds(arr[i, j, k + 1, LF.iBy(Eq)]) - @inbounds(arr[i, j, k - 1, LF.iBy(Eq)])) * inv_dx[3] : z0
-        dBx_dz = active[3] ? half * (@inbounds(arr[i, j, k + 1, LF.iBx(Eq)]) - @inbounds(arr[i, j, k - 1, LF.iBx(Eq)])) * inv_dx[3] : z0
-        dBz_dx = active[1] ? half * (@inbounds(arr[i + 1, j, k, LF.iBz(Eq)]) - @inbounds(arr[i - 1, j, k, LF.iBz(Eq)])) * inv_dx[1] : z0
-        dBy_dx = active[1] ? half * (@inbounds(arr[i + 1, j, k, LF.iBy(Eq)]) - @inbounds(arr[i - 1, j, k, LF.iBy(Eq)])) * inv_dx[1] : z0
-        dBx_dy = active[2] ? half * (@inbounds(arr[i, j + 1, k, LF.iBx(Eq)]) - @inbounds(arr[i, j - 1, k, LF.iBx(Eq)])) * inv_dx[2] : z0
-
-        jx = dBz_dy - dBy_dz
-        jy = dBx_dz - dBz_dx
-        jz = dBy_dx - dBx_dy
+        jx, jy, jz = LF._centered_curl_b(arr, i, j, k, LF.iBx(Eq), LF.iBy(Eq), LF.iBz(Eq), inv_dx, active)
 
         rho_q_ion = z0
         j_ion_x = z0; j_ion_y = z0; j_ion_z = z0
@@ -697,7 +688,7 @@ end
         @Const(max_nz::Int),
         @Const(plo::NTuple{3, FT}),
         @Const(dx::NTuple{3, FT}),
-        @Const(inv_2dx::FT), @Const(inv_2dy::FT), @Const(inv_2dz::FT),
+        @Const(inv_dx::NTuple{3, FT}),
         @Const(active::NTuple{3, Bool}),
         @Const(shapes_tup),
         @Const(gvars_tup::NTuple{NG, Int}),
@@ -712,14 +703,8 @@ end
         @Const(lohner_eps::FT),
     ) where {FT <: AbstractFloat, NG, NL}
     tx, ty, zf = @index(Global, NTuple)
-    fab_idx = (zf - 1) ÷ max_nz + 1
-    tz = (zf - 1) % max_nz + 1
-
-    me = @inbounds m_entries[fab_idx]
-    if tx <= Int(me.valid_dims[1]) && ty <= Int(me.valid_dims[2]) && tz <= Int(me.valid_dims[3])
-        i = Int(me.valid_lo[1]) + tx - 1
-        j = Int(me.valid_lo[2]) + ty - 1
-        k = Int(me.valid_lo[3]) + tz - 1
+    fab_idx, me, i, j, k, valid = _decode_fab_xyz(tx, ty, zf, max_nz, m_entries)
+    if valid
 
         tagged = false
         if shapes_tup !== ()
@@ -753,16 +738,8 @@ end
         end
 
         if !tagged && has_curl_b
-            @inbounds begin
-                dBz_dy = active[2] ? (uarr[i, j + 1, k, bz_i] - uarr[i, j - 1, k, bz_i]) * inv_2dy : z0
-                dBy_dz = active[3] ? (uarr[i, j, k + 1, by_i] - uarr[i, j, k - 1, by_i]) * inv_2dz : z0
-                dBx_dz = active[3] ? (uarr[i, j, k + 1, bx_i] - uarr[i, j, k - 1, bx_i]) * inv_2dz : z0
-                dBz_dx = active[1] ? (uarr[i + 1, j, k, bz_i] - uarr[i - 1, j, k, bz_i]) * inv_2dx : z0
-                dBy_dx = active[1] ? (uarr[i + 1, j, k, by_i] - uarr[i - 1, j, k, by_i]) * inv_2dx : z0
-                dBx_dy = active[2] ? (uarr[i, j + 1, k, bx_i] - uarr[i, j - 1, k, bx_i]) * inv_2dy : z0
-                jmag = hypot(dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy)
-                jmag >= curl_b_thresh && (tagged = true)
-            end
+            jx, jy, jz = LF._centered_curl_b(uarr, i, j, k, bx_i, by_i, bz_i, inv_dx, active)
+            hypot(jx, jy, jz) >= curl_b_thresh && (tagged = true)
         end
 
         if !tagged && has_lohner
@@ -841,15 +818,13 @@ function LF._gpu_amr_build_tag_masks!(
 
         plo = _AMREX_FT.(AMReX.prob_lo(grid, lev))
         dx = _AMREX_FT.(AMReX.cell_size(grid, lev))
-        inv_2dx = active[1] ? _AMREX_FT(0.5) / dx[1] : zero(_AMREX_FT)
-        inv_2dy = active[2] ? _AMREX_FT(0.5) / dx[2] : zero(_AMREX_FT)
-        inv_2dz = active[3] ? _AMREX_FT(0.5) / dx[3] : zero(_AMREX_FT)
+        inv_dx = _AMREX_FT.(AMReX.inv_cell_size(grid, lev))
         mzf = mz * n_fabs
         wg = _choose_wg(mx, my, mzf; max_threads = 256)
 
         _amr_tag_kernel!(cache.backend)(
             m_desc.entries, u_desc.entries, mz, plo, dx,
-            inv_2dx, inv_2dy, inv_2dz, active, shapes_tup,
+            inv_dx, active, shapes_tup,
             gvars_tup, thresh, do_grad,
             has_curl_b, bx_i, by_i, bz_i, curl_b_thresh,
             lohner_tup, has_lohner, lohner_thresh, lohner_eps;

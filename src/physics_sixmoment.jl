@@ -19,7 +19,7 @@ struct SixMomentPhysics{
         NF, NV, UseB0,
         BF <: Union{Nothing, AbstractMagneticField},
         FT <: AbstractFloat,
-    } <: AbstractPhysics{SixMomentEq{NF}}
+    } <: AbstractMomentMaxwellPhysics{SixMomentEq{NF}, UseB0, FT}
     gamma::SVector{NF, FT}
     gamma_m1::SVector{NF, FT}
     inv_gamma_m1::SVector{NF, FT}
@@ -149,65 +149,7 @@ end
 @inline _sixmom_ibn(::SixMomentPhysics{NF}) where {NF} = nflux(SixMomentEq{NF}) + 2
 @inline _sixmom_iun(::SixMomentPhysics{NF}, f::Int) where {NF} = nflux(SixMomentEq{NF}) + 2 + f
 @inline _sixmom_iuavg(::SixMomentPhysics{NF}, f::Int, k::Int) where {NF} = nflux(SixMomentEq{NF}) + 2 + NF + 3 * (f - 1) + k
-@inline has_b0(::SixMomentPhysics{NF, NV, UseB0}) where {NF, NV, UseB0} = UseB0
 @inline has_after_step(::SixMomentPhysics)::Bool = true
-@inline eval_b0(
-    ::SixMomentPhysics{NF, NV, false, BF, FT}, ::FT, ::FT, ::FT,
-) where {NF, NV, BF, FT <: AbstractFloat} = (zero(FT), zero(FT), zero(FT))
-
-@inline function eval_b0(
-        phys::SixMomentPhysics{NF, NV, true, BF, FT}, x::FT, y::FT, z::FT,
-    )::NTuple{3, FT} where {NF, NV, BF <: AbstractMagneticField, FT <: AbstractFloat}
-    b = phys.b0_field(x, y, z)
-    return (FT(b[1]), FT(b[2]), FT(b[3]))
-end
-
-@inline function cons_to_prim(
-        ::SixMomentPhysics{NF, NV, UseB0, BF, FT}, u::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, NV, UseB0, BF, FT <: AbstractFloat}
-    Eq = SixMomentEq{NF}
-    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
-    o1 = one(FT)
-    w = MVector{NV, FT}(u)
-    @inbounds for f in 1:NF
-        inv_r = o1 / max(tiny, u[iFluidRho(Eq, f)])
-        w[iFluidMx(Eq, f)] = u[iFluidMx(Eq, f)] * inv_r
-        w[iFluidMy(Eq, f)] = u[iFluidMy(Eq, f)] * inv_r
-        w[iFluidMz(Eq, f)] = u[iFluidMz(Eq, f)] * inv_r
-    end
-    return SVector{NV, FT}(w)
-end
-
-@inline function prim_to_cons_state(
-        ::SixMomentPhysics{NF, NV, UseB0, BF, FT}, w::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, NV, UseB0, BF, FT <: AbstractFloat}
-    Eq = SixMomentEq{NF}
-    u = MVector{NV, FT}(w)
-    @inbounds for f in 1:NF
-        rho = w[iFluidRho(Eq, f)]
-        u[iFluidMx(Eq, f)] = rho * w[iFluidMx(Eq, f)]
-        u[iFluidMy(Eq, f)] = rho * w[iFluidMy(Eq, f)]
-        u[iFluidMz(Eq, f)] = rho * w[iFluidMz(Eq, f)]
-    end
-    return SVector{NV, FT}(u)
-end
-
-@inline _fixed_boundary_cons(phys::SixMomentPhysics) = prim_to_cons_state(phys, phys.fixed_state)
-@inline _body_cons_state(phys::SixMomentPhysics) = prim_to_cons_state(phys, phys.body_state)
-
-@inline function _reflect_sign(::Type{SixMomentEq{NF}}, dir::Int, n::Int)::Float64 where {NF}
-    Eq = SixMomentEq{NF}
-    for f in 1:NF
-        (n == iFluidMx(Eq, f) + dir - 1) && return -1.0
-    end
-    # Perfectly conducting reflecting wall: normal B odd, tangential E odd, HypB even, HypE odd
-    (n == iBx(Eq) + dir - 1) && return -1.0
-    if n >= iEx(Eq) && n <= iEz(Eq)
-        return (n == iEx(Eq) + dir - 1) ? 1.0 : -1.0
-    end
-    (n == iHypE(Eq)) && return -1.0
-    return 1.0
-end
 
 """
     physical_flux(phys::SixMomentPhysics{NF, NV}, w, dir, b0=(0,0,0)) -> (F, U)
@@ -273,18 +215,7 @@ along coordinate direction `dir ∈ (1, 2, 3)`.
         F[NV + f] = un * (e_hd + p_perp) + dp_per_b * (ux * fbx + uy * fby + uz * fbz)
     end
 
-    # Symmetric GLM Maxwell fluxes:
-    c = phys.c_light; c2 = phys.c_light2
-    F[iBx(Eq)] = ny * ez - nz * ey + c * nx * hb
-    F[iBy(Eq)] = nz * ex - nx * ez + c * ny * hb
-    F[iBz(Eq)] = nx * ey - ny * ex + c * nz * hb
-    F[iEx(Eq)] = -c2 * (ny * bz - nz * by) + c * nx * he
-    F[iEy(Eq)] = -c2 * (nz * bx - nx * bz) + c * ny * he
-    F[iEz(Eq)] = -c2 * (nx * by - ny * bx) + c * nz * he
-    bn = dir == 1 ? bx : (dir == 2 ? by : bz)
-    en = dir == 1 ? ex : (dir == 2 ? ey : ez)
-    F[iHypB(Eq)] = c * bn
-    F[iHypE(Eq)] = c * en
+    _glm_maxwell_flux!(F, Eq, w, phys.c_light, phys.c_light2, dir)
 
     return SVector{NFLX, FT}(F), SVector{NFLX, FT}(U)
 end
@@ -469,19 +400,6 @@ end
     rho = max(tiny, u[iFluidRho(Eq, f)])
     mx = u[iFluidMx(Eq, f)]; my = u[iFluidMy(Eq, f)]; mz = u[iFluidMz(Eq, f)]
     return phys.inv_gamma_m1[f] * u[iFluidP(Eq, f)] + FT(0.5) * (mx * mx + my * my + mz * mz) / rho
-end
-
-@inline function _stage_decay_factors(
-        phys::SixMomentPhysics{NF, NV, UseB0, BF, FT}, dt::FT, stage::StageInfo,
-    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
-    if stage.is_time_accurate && stage.i_stage == stage.n_stage
-        o1 = one(FT)
-        z0 = zero(FT)
-        db = phys.hyp_decay > z0 ? exp(-dt * phys.c_light * phys.hyp_decay) : o1
-        de = phys.hyp_e_decay > z0 ? exp(-dt * phys.c_light * phys.hyp_e_decay) : o1
-        return (db, de)
-    end
-    return nothing
 end
 
 @inline function update_cell(
@@ -892,15 +810,7 @@ function correct_electron_fluid!(
             cs_arr = AMReX.iarray4(cs_mf, mfi)
             @inbounds for k in rz, j in ry, i in rx
                 has_body && Bit.is_body(cs_arr[i, j, k, 1]) && continue
-                dBz_dy = active[2] ? 0.5 * (arr[i, j + 1, k, iBz(Eq)] - arr[i, j - 1, k, iBz(Eq)]) * inv_dx[2] : 0.0
-                dBy_dz = active[3] ? 0.5 * (arr[i, j, k + 1, iBy(Eq)] - arr[i, j, k - 1, iBy(Eq)]) * inv_dx[3] : 0.0
-                dBx_dz = active[3] ? 0.5 * (arr[i, j, k + 1, iBx(Eq)] - arr[i, j, k - 1, iBx(Eq)]) * inv_dx[3] : 0.0
-                dBz_dx = active[1] ? 0.5 * (arr[i + 1, j, k, iBz(Eq)] - arr[i - 1, j, k, iBz(Eq)]) * inv_dx[1] : 0.0
-                dBy_dx = active[1] ? 0.5 * (arr[i + 1, j, k, iBy(Eq)] - arr[i - 1, j, k, iBy(Eq)]) * inv_dx[1] : 0.0
-                dBx_dy = active[2] ? 0.5 * (arr[i, j + 1, k, iBx(Eq)] - arr[i, j - 1, k, iBx(Eq)]) * inv_dx[2] : 0.0
-                jx = dBz_dy - dBy_dz
-                jy = dBx_dz - dBz_dx
-                jz = dBy_dx - dBx_dy
+                jx, jy, jz = _centered_curl_b(arr, i, j, k, iBx(Eq), iBy(Eq), iBz(Eq), inv_dx, active)
 
                 # Total positive ion charge density & charge-weighted velocity
                 rho_q_ion = 0.0

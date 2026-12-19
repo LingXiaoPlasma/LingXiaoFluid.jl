@@ -20,7 +20,7 @@ struct TenMomentPhysics{
         NF, NV, UseB0,
         BF <: Union{Nothing, AbstractMagneticField},
         FT <: AbstractFloat,
-    } <: AbstractPhysics{TenMomentEq{NF}}
+    } <: AbstractMomentMaxwellPhysics{TenMomentEq{NF}, UseB0, FT}
     q_over_m::SVector{NF, FT}
     c_light::FT
     c_light2::FT
@@ -115,22 +115,11 @@ end
 @inline nface_comp(::TenMomentPhysics{NF}) where {NF} = nflux(TenMomentEq{NF}) + 1
 @inline icmax(::TenMomentPhysics{NF}) where {NF} = nflux(TenMomentEq{NF}) + 1
 @inline needs_face_aux(::TenMomentPhysics)::Bool = false
-@inline has_b0(::TenMomentPhysics{NF, NV, UseB0}) where {NF, NV, UseB0} = UseB0
 @inline function has_after_step(phys::TenMomentPhysics{NF})::Bool where {NF}
     @inbounds for f in 1:NF
         (abs(phys.k0[f]) > 0.0 || phys.nu_iso[f] > 0.0) && return true
     end
     return false
-end
-@inline eval_b0(
-    ::TenMomentPhysics{NF, NV, false, BF, FT}, ::FT, ::FT, ::FT,
-) where {NF, NV, BF, FT <: AbstractFloat} = (zero(FT), zero(FT), zero(FT))
-
-@inline function eval_b0(
-        phys::TenMomentPhysics{NF, NV, true, BF, FT}, x::FT, y::FT, z::FT,
-    )::NTuple{3, FT} where {NF, NV, BF <: AbstractMagneticField, FT <: AbstractFloat}
-    b = phys.b0_field(x, y, z)
-    return (FT(b[1]), FT(b[2]), FT(b[3]))
 end
 
 # ==============================================================================
@@ -257,41 +246,8 @@ Exact analytical solution to the 10-moment magnetic pressure-tensor rotation ODE
 end
 
 # ==============================================================================
-# State Conversions & Boundary Helpers
+# Boundary Helpers
 # ==============================================================================
-
-@inline function cons_to_prim(
-        ::TenMomentPhysics{NF, NV, UseB0, BF, FT}, u::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, NV, UseB0, BF, FT <: AbstractFloat}
-    Eq = TenMomentEq{NF}
-    tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
-    o1 = one(FT)
-    w = MVector{NV, FT}(u)
-    @inbounds for f in 1:NF
-        inv_r = o1 / max(tiny, u[iFluidRho(Eq, f)])
-        w[iFluidMx(Eq, f)] = u[iFluidMx(Eq, f)] * inv_r
-        w[iFluidMy(Eq, f)] = u[iFluidMy(Eq, f)] * inv_r
-        w[iFluidMz(Eq, f)] = u[iFluidMz(Eq, f)] * inv_r
-    end
-    return SVector{NV, FT}(w)
-end
-
-@inline function prim_to_cons_state(
-        ::TenMomentPhysics{NF, NV, UseB0, BF, FT}, w::SVector{NV, FT},
-    )::SVector{NV, FT} where {NF, NV, UseB0, BF, FT <: AbstractFloat}
-    Eq = TenMomentEq{NF}
-    u = MVector{NV, FT}(w)
-    @inbounds for f in 1:NF
-        rho = w[iFluidRho(Eq, f)]
-        u[iFluidMx(Eq, f)] = rho * w[iFluidMx(Eq, f)]
-        u[iFluidMy(Eq, f)] = rho * w[iFluidMy(Eq, f)]
-        u[iFluidMz(Eq, f)] = rho * w[iFluidMz(Eq, f)]
-    end
-    return SVector{NV, FT}(u)
-end
-
-@inline _fixed_boundary_cons(phys::TenMomentPhysics) = prim_to_cons_state(phys, phys.fixed_state)
-@inline _body_cons_state(phys::TenMomentPhysics) = prim_to_cons_state(phys, phys.body_state)
 
 @inline function _reflect_sign(::Type{TenMomentEq{NF}}, dir::Int, n::Int)::Float64 where {NF}
     Eq = TenMomentEq{NF}
@@ -332,10 +288,6 @@ Compute the exact conservative 10-moment physical flux `F` and conservative stat
     two = FT(2)
     F = MVector{NV, FT}(undef)
     U = MVector{NV, FT}(undef)
-
-    nx = dir == 1 ? o1 : z0
-    ny = dir == 2 ? o1 : z0
-    nz = dir == 3 ? o1 : z0
 
     @inbounds for f in 1:NF
         ir = iFluidRho(Eq, f)
@@ -378,27 +330,12 @@ Compute the exact conservative 10-moment physical flux `F` and conservative stat
         F[ipzz] = rho_un * uz * uz + un * pzz + two * uz * pzn
     end
 
-    bx = w[iBx(Eq)]; by = w[iBy(Eq)]; bz = w[iBz(Eq)]
-    ex = w[iEx(Eq)]; ey = w[iEy(Eq)]; ez = w[iEz(Eq)]
-    hb = w[iHypB(Eq)]; he = w[iHypE(Eq)]
-    c = phys.c_light; c2 = phys.c_light2
-
     @inbounds begin
-        U[iBx(Eq)] = bx; U[iBy(Eq)] = by; U[iBz(Eq)] = bz
-        U[iEx(Eq)] = ex; U[iEy(Eq)] = ey; U[iEz(Eq)] = ez
-        U[iHypB(Eq)] = hb; U[iHypE(Eq)] = he
-
-        F[iBx(Eq)] = ny * ez - nz * ey + c * nx * hb
-        F[iBy(Eq)] = nz * ex - nx * ez + c * ny * hb
-        F[iBz(Eq)] = nx * ey - ny * ex + c * nz * hb
-        F[iEx(Eq)] = -c2 * (ny * bz - nz * by) + c * nx * he
-        F[iEy(Eq)] = -c2 * (nz * bx - nx * bz) + c * ny * he
-        F[iEz(Eq)] = -c2 * (nx * by - ny * bx) + c * nz * he
-        bn = dir == 1 ? bx : (dir == 2 ? by : bz)
-        en = dir == 1 ? ex : (dir == 2 ? ey : ez)
-        F[iHypB(Eq)] = c * bn
-        F[iHypE(Eq)] = c * en
+        U[iBx(Eq)] = w[iBx(Eq)]; U[iBy(Eq)] = w[iBy(Eq)]; U[iBz(Eq)] = w[iBz(Eq)]
+        U[iEx(Eq)] = w[iEx(Eq)]; U[iEy(Eq)] = w[iEy(Eq)]; U[iEz(Eq)] = w[iEz(Eq)]
+        U[iHypB(Eq)] = w[iHypB(Eq)]; U[iHypE(Eq)] = w[iHypE(Eq)]
     end
+    _glm_maxwell_flux!(F, Eq, w, phys.c_light, phys.c_light2, dir)
 
     return SVector{NV, FT}(F), SVector{NV, FT}(U)
 end
@@ -469,19 +406,6 @@ end
 # ==============================================================================
 # Cell Update (Conservative Hyperbolic + Point-Implicit (M, E) + Exact Rotation)
 # ==============================================================================
-
-@inline function _stage_decay_factors(
-        phys::TenMomentPhysics{NF, NV, UseB0, BF, FT}, dt::FT, stage::StageInfo,
-    ) where {NF, NV, UseB0, BF, FT <: AbstractFloat}
-    if stage.is_time_accurate && stage.i_stage == stage.n_stage
-        o1 = one(FT)
-        z0 = zero(FT)
-        db = phys.hyp_decay > z0 ? exp(-dt * phys.c_light * phys.hyp_decay) : o1
-        de = phys.hyp_e_decay > z0 ? exp(-dt * phys.c_light * phys.hyp_e_decay) : o1
-        return (db, de)
-    end
-    return nothing
-end
 
 @inline function update_cell(
         phys::TenMomentPhysics{NF, NV, UseB0, BF, FT},

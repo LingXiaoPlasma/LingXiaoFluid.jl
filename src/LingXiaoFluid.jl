@@ -21,7 +21,6 @@ import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, rebuild_status
 using LingXiaoIO: LingXiaoIO
 using MagnetostaticsCore: AbstractMagneticField
 using PrecompileTools: @setup_workload, @compile_workload
-using Printf: @printf
 using StaticArrays: MVector, SMatrix, SVector
 using TimerOutputs: TimerOutput, @timeit, get_timer, print_timer, reset_timer!
 
@@ -40,6 +39,7 @@ include("subcycling.jl")
 include("ct.jl")
 include("io.jl")
 include("physics_multiion.jl")
+include("physics_moment_common.jl")
 include("physics_fivemoment.jl")
 include("physics_sixmoment.jl")
 include("physics_tenmoment.jl")

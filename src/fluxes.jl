@@ -32,3 +32,21 @@ HLL-type numerical flux combination used by Linde (HLLE) and Sokolov (Artificial
     face_un = wR * unR + wL * unL
     return flux, face_un, wL
 end
+
+@inline function _centered_curl_b(
+        arr, i::Int, j::Int, k::Int,
+        ibx::Int, iby::Int, ibz::Int,
+        inv_dx::NTuple{3, T}, active::NTuple{3, Bool},
+    )::NTuple{3, T} where {T <: AbstractFloat}
+    z0 = zero(T)
+    half = T(0.5)
+    @inbounds begin
+        dBz_dy = active[2] ? half * (arr[i, j + 1, k, ibz] - arr[i, j - 1, k, ibz]) * inv_dx[2] : z0
+        dBy_dz = active[3] ? half * (arr[i, j, k + 1, iby] - arr[i, j, k - 1, iby]) * inv_dx[3] : z0
+        dBx_dz = active[3] ? half * (arr[i, j, k + 1, ibx] - arr[i, j, k - 1, ibx]) * inv_dx[3] : z0
+        dBz_dx = active[1] ? half * (arr[i + 1, j, k, ibz] - arr[i - 1, j, k, ibz]) * inv_dx[1] : z0
+        dBy_dx = active[1] ? half * (arr[i + 1, j, k, iby] - arr[i - 1, j, k, iby]) * inv_dx[1] : z0
+        dBx_dy = active[2] ? half * (arr[i, j + 1, k, ibx] - arr[i, j - 1, k, ibx]) * inv_dx[2] : z0
+    end
+    return (dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy)
+end

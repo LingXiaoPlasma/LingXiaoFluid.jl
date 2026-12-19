@@ -4,8 +4,8 @@ using LingXiaoTest
 @testset "Code Quality & Hygiene (LingXiaoTest)" begin
     run_hygiene_checks(
         LingXiaoFluid;
-        check_explicit_imports = false,
-        piracies = false,
+        check_explicit_imports = true,
+        piracies = true,
     )
     if !AMReX.amrex_initialized()
         AMReX.amrex_init(false)

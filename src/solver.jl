@@ -143,6 +143,63 @@ end
 @inline LingXiaoBase.grid(s::FluidSolver) = s.grid
 @inline LingXiaoBase.units(s::FluidSolver) = s.units
 
+function _allocate_level_hierarchy(grid::FluidGrid, ::Type{Eq}, phys, use_ct::Bool) where {Eq}
+    nlev = n_levels(grid)
+    nv = nvar(Eq)
+    nfc = nface_comp(phys)
+    ng = grid.config.n_ghost
+    ng_flux = use_ct ? 1 : 0
+
+    state_new = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
+    state_old = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
+    fluxes = Vector{NTuple{3, AMReX.JlMultiFabAllocated}}(undef, nlev)
+    flux_regs = AMReX.JlYAFluxRegisterAllocated[]
+    face_B = NTuple{3, AMReX.JlMultiFabAllocated}[]
+    face_B_old = NTuple{3, AMReX.JlMultiFabAllocated}[]
+    edge_E = NTuple{3, AMReX.JlMultiFabAllocated}[]
+    edge_flux_regs = AMReX.JlEdgeFluxRegisterAllocated[]
+
+    for lev in 0:(nlev - 1)
+        state_new[lev + 1] = allocate_cell_mf(grid, lev, nv, ng)
+        state_old[lev + 1] = allocate_cell_mf(grid, lev, nv, ng)
+        fluxes[lev + 1] = (
+            allocate_face_mf(grid, lev, 1, nfc, ng_flux),
+            allocate_face_mf(grid, lev, 2, nfc, ng_flux),
+            allocate_face_mf(grid, lev, 3, nfc, ng_flux),
+        )
+        if use_ct
+            push!(
+                face_B, (
+                    allocate_face_mf(grid, lev, 1, 1, 1),
+                    allocate_face_mf(grid, lev, 2, 1, 1),
+                    allocate_face_mf(grid, lev, 3, 1, 1),
+                ),
+            )
+            push!(
+                face_B_old, (
+                    allocate_face_mf(grid, lev, 1, 1, 1),
+                    allocate_face_mf(grid, lev, 2, 1, 1),
+                    allocate_face_mf(grid, lev, 3, 1, 1),
+                ),
+            )
+            push!(
+                edge_E, (
+                    allocate_edge_mf(grid, lev, 1, 1, 0),
+                    allocate_edge_mf(grid, lev, 2, 1, 0),
+                    allocate_edge_mf(grid, lev, 3, 1, 0),
+                ),
+            )
+        end
+    end
+    for lev in 1:(nlev - 1)
+        push!(flux_regs, AMReX.YAFluxRegister(grid.amr, lev, nflux(Eq)))
+        if use_ct
+            push!(edge_flux_regs, AMReX.EdgeFluxRegister(grid.amr, lev, 1))
+        end
+    end
+    return (state_new, state_old, fluxes, flux_regs, face_B, face_B_old, edge_E, edge_flux_regs)
+end
+
 function FluidSolver(
         grid::FluidGrid, phys::Phys;
         solver_cfg::SolverConfig = SolverConfig(),
@@ -157,7 +214,6 @@ function FluidSolver(
     flx = make_flux_scheme(solver_cfg.flux)
     nlev = n_levels(grid)
     nv = nvar(Eq)
-    nfc = nface_comp(phys)
     ng = grid.config.n_ghost
     req_ng = required_ghosts(lim)
     ng >= req_ng || throw(
@@ -167,54 +223,8 @@ function FluidSolver(
         throw(ArgumentError("Constrained Transport (use_ct=true) requires magnetic field equations"))
     end
 
-    state_new = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
-    state_old = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
-    fluxes = Vector{NTuple{3, AMReX.JlMultiFabAllocated}}(undef, nlev)
-    flux_regs = AMReX.JlYAFluxRegisterAllocated[]
-    face_B = NTuple{3, AMReX.JlMultiFabAllocated}[]
-    face_B_old = NTuple{3, AMReX.JlMultiFabAllocated}[]
-    edge_E = NTuple{3, AMReX.JlMultiFabAllocated}[]
-    edge_flux_regs = AMReX.JlEdgeFluxRegisterAllocated[]
-
-    ng_flux = solver_cfg.use_ct ? 1 : 0
-    for lev in 0:(nlev - 1)
-        state_new[lev + 1] = allocate_cell_mf(grid, lev, nv, ng)
-        state_old[lev + 1] = allocate_cell_mf(grid, lev, nv, ng)
-        fluxes[lev + 1] = (
-            allocate_face_mf(grid, lev, 1, nfc, ng_flux),
-            allocate_face_mf(grid, lev, 2, nfc, ng_flux),
-            allocate_face_mf(grid, lev, 3, nfc, ng_flux),
-        )
-        if solver_cfg.use_ct
-            push!(
-                face_B, (
-                    allocate_face_mf(grid, lev, 1, 1, 1),
-                    allocate_face_mf(grid, lev, 2, 1, 1),
-                    allocate_face_mf(grid, lev, 3, 1, 1),
-                )
-            )
-            push!(
-                face_B_old, (
-                    allocate_face_mf(grid, lev, 1, 1, 1),
-                    allocate_face_mf(grid, lev, 2, 1, 1),
-                    allocate_face_mf(grid, lev, 3, 1, 1),
-                )
-            )
-            push!(
-                edge_E, (
-                    allocate_edge_mf(grid, lev, 1, 1, 0),
-                    allocate_edge_mf(grid, lev, 2, 1, 0),
-                    allocate_edge_mf(grid, lev, 3, 1, 0),
-                )
-            )
-        end
-    end
-    for lev in 1:(nlev - 1)
-        push!(flux_regs, AMReX.YAFluxRegister(grid.amr, lev, nflux(Eq)))
-        if solver_cfg.use_ct
-            push!(edge_flux_regs, AMReX.EdgeFluxRegister(grid.amr, lev, 1))
-        end
-    end
+    state_new, state_old, fluxes, flux_regs, face_B, face_B_old, edge_E, edge_flux_regs =
+        _allocate_level_hierarchy(grid, Eq, phys, solver_cfg.use_ct)
 
     return FluidSolver{Eq, Phys}(
         grid, phys, lim, flx, solver_cfg, amr_cfg, bc_cfg, units, vary_bc_fn,
@@ -1388,16 +1398,7 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
 
             for i_stage in 1:n_stage
                 stage = StageInfo(i_stage, n_stage, is_half, is_ta)
-                t_stage = solver.time
-                if is_half && n_stage == 2 && i_stage == 2
-                    t_stage = solver.time + 0.5 * dt
-                elseif !is_half && i_stage == 2
-                    t_stage = solver.time + dt
-                elseif !is_half && n_stage == 3 && i_stage == 3
-                    t_stage = solver.time + 0.5 * dt
-                end
-
-                dt_stage = (is_half && n_stage == 2 && i_stage == 1) ? (0.5 * dt) : dt
+                t_stage, dt_stage = _stage_time_and_dt(solver.time, dt, stage)
 
                 fill_ghost_cells!(solver, t_stage)
                 compute_fluxes!(solver)

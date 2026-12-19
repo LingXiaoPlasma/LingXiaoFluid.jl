@@ -385,59 +385,10 @@ function load_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString) where {E
     invalidate_scratch_pool!(solver.scratch_pool)
     rebuild_status_masks!(solver.grid)
 
-    nv = nvar(Eq)
-    nfc = nface_comp(solver.phys)
-    ng = solver.grid.config.n_ghost
     use_ct = solver.solver_cfg.use_ct
-    ng_flux = use_ct ? 1 : 0
-
-    new_state = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
-    new_old = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
-    new_fluxes = Vector{NTuple{3, AMReX.JlMultiFabAllocated}}(undef, nlev)
-    new_regs = AMReX.JlYAFluxRegisterAllocated[]
-    new_face_B = NTuple{3, AMReX.JlMultiFabAllocated}[]
-    new_face_B_old = NTuple{3, AMReX.JlMultiFabAllocated}[]
-    new_edge_E = NTuple{3, AMReX.JlMultiFabAllocated}[]
-    new_edge_regs = AMReX.JlEdgeFluxRegisterAllocated[]
-
-    for lev in 0:(nlev - 1)
-        new_state[lev + 1] = allocate_cell_mf(solver.grid, lev, nv, ng)
-        new_old[lev + 1] = allocate_cell_mf(solver.grid, lev, nv, ng)
-        new_fluxes[lev + 1] = (
-            allocate_face_mf(solver.grid, lev, 1, nfc, ng_flux),
-            allocate_face_mf(solver.grid, lev, 2, nfc, ng_flux),
-            allocate_face_mf(solver.grid, lev, 3, nfc, ng_flux),
-        )
-        if use_ct
-            push!(
-                new_face_B, (
-                    allocate_face_mf(solver.grid, lev, 1, 1, 1),
-                    allocate_face_mf(solver.grid, lev, 2, 1, 1),
-                    allocate_face_mf(solver.grid, lev, 3, 1, 1),
-                ),
-            )
-            push!(
-                new_face_B_old, (
-                    allocate_face_mf(solver.grid, lev, 1, 1, 1),
-                    allocate_face_mf(solver.grid, lev, 2, 1, 1),
-                    allocate_face_mf(solver.grid, lev, 3, 1, 1),
-                ),
-            )
-            push!(
-                new_edge_E, (
-                    allocate_edge_mf(solver.grid, lev, 1, 1, 0),
-                    allocate_edge_mf(solver.grid, lev, 2, 1, 0),
-                    allocate_edge_mf(solver.grid, lev, 3, 1, 0),
-                ),
-            )
-        end
-    end
-    for lev in 1:(nlev - 1)
-        push!(new_regs, AMReX.YAFluxRegister(solver.grid.amr, lev, nflux(Eq)))
-        if use_ct
-            push!(new_edge_regs, AMReX.EdgeFluxRegister(solver.grid.amr, lev, 1))
-        end
-    end
+    new_state, new_old, new_fluxes, new_regs,
+        new_face_B, new_face_B_old, new_edge_E, new_edge_regs =
+        _allocate_level_hierarchy(solver.grid, Eq, solver.phys, use_ct)
 
     solver.state_new = new_state
     solver.state_old = new_old

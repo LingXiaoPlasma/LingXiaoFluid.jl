@@ -9,31 +9,20 @@
 
 @kernel function _compute_cell_eta_kernel!(
         e_entries, @Const(u_entries),
-        @Const(max_nz::Int), @Const(ix::FT), @Const(iy::FT), @Const(iz::FT),
+        @Const(max_nz::Int), @Const(inv_dx::NTuple{3, FT}),
         @Const(tiny::FT), @Const(active::NTuple{3, Bool}),
         @Const(irho::Int), @Const(ip::Int), @Const(ibx::Int),
         rmodel,
     ) where {FT <: AbstractFloat}
     tx, ty, zf = @index(Global, NTuple)
-    fab_idx = (zf - 1) ÷ max_nz + 1
-    tz = (zf - 1) % max_nz + 1
-    ee = @inbounds e_entries[fab_idx]
-    if tx <= Int(ee.valid_dims[1]) && ty <= Int(ee.valid_dims[2]) && tz <= Int(ee.valid_dims[3])
-        i = Int(ee.valid_lo[1]) + tx - 1; j = Int(ee.valid_lo[2]) + ty - 1; k = Int(ee.valid_lo[3]) + tz - 1
-
+    fab_idx, ee, i, j, k, valid = _decode_fab_xyz(tx, ty, zf, max_nz, e_entries)
+    if valid
         u_arr = @inbounds u_entries[fab_idx].arr
-        z0 = zero(FT)
         @inbounds begin
             rho = max(tiny, u_arr[i, j, k, irho])
             p = max(tiny, u_arr[i, j, k, ip])
-            dBz_dy = active[2] ? (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * iy : z0
-            dBy_dz = active[3] ? (u_arr[i, j, k + 1, ibx + 1] - u_arr[i, j, k - 1, ibx + 1]) * iz : z0
-            dBx_dz = active[3] ? (u_arr[i, j, k + 1, ibx] - u_arr[i, j, k - 1, ibx]) * iz : z0
-            dBz_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 2] - u_arr[i - 1, j, k, ibx + 2]) * ix : z0
-            dBy_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 1] - u_arr[i - 1, j, k, ibx + 1]) * ix : z0
-            dBx_dy = active[2] ? (u_arr[i, j + 1, k, ibx] - u_arr[i, j - 1, k, ibx]) * iy : z0
-            jmag = hypot(dBz_dy - dBy_dz, dBx_dz - dBz_dx, dBy_dx - dBx_dy)
-            ee.arr[i, j, k, 1] = LF.eval_resistivity(rmodel, rho, p, jmag)
+            jx, jy, jz = LF._centered_curl_b(u_arr, i, j, k, ibx, ibx + 1, ibx + 2, inv_dx, active)
+            ee.arr[i, j, k, 1] = LF.eval_resistivity(rmodel, rho, p, hypot(jx, jy, jz))
         end
     end
 end
@@ -45,12 +34,7 @@ function _gpu_compute_cell_eta_level!(
     geom = AMReX.geometry(grid, lev)
     active = grid.active_dirs
     inv_dx = _AMREX_FT.(AMReX.inv_cell_size(grid, lev))
-    half = _AMREX_FT(0.5)
-    z0 = zero(_AMREX_FT)
     tiny = _AMREX_FT === Float64 ? 1.0e-30 : _AMREX_FT(1.0e-20)
-    ix = active[1] ? half * inv_dx[1] : z0
-    iy = active[2] ? half * inv_dx[2] : z0
-    iz = active[3] ? half * inv_dx[3] : z0
 
     e_desc = _get_desc(eta_mf)
     n_fabs = e_desc.n_fabs
@@ -60,7 +44,7 @@ function _gpu_compute_cell_eta_level!(
             mzf = mz * n_fabs
             wg = _choose_wg(mx, my, mzf; max_threads = 256)
             _compute_cell_eta_kernel!(backend)(
-                e_desc.entries, u_desc.entries, mz, ix, iy, iz, tiny, active,
+                e_desc.entries, u_desc.entries, mz, inv_dx, tiny, active,
                 LF.iRho(Eq), LF.iP(Eq), LF.iBx(Eq),
                 LF._to_precision(_AMREX_FT, phys.resistivity_model);
                 ndrange = (mx, my, mzf), workgroupsize = wg,
@@ -148,27 +132,16 @@ end
 @kernel function _semi_mlmg_ohmic_kernel!(
         u_entries, @Const(e_entries),
         @Const(max_nz::Int), @Const(ibx::Int), @Const(ip::Int),
-        @Const(active::NTuple{3, Bool}), @Const(ix::FT), @Const(iy::FT), @Const(iz::FT),
+        @Const(active::NTuple{3, Bool}), @Const(inv_dx::NTuple{3, FT}),
         @Const(gm1_dt::FT),
     ) where {FT <: AbstractFloat}
     tx, ty, zf = @index(Global, NTuple)
-    fab_idx = (zf - 1) ÷ max_nz + 1
-    tz = (zf - 1) % max_nz + 1
-    ue = @inbounds u_entries[fab_idx]
-    if tx <= Int(ue.valid_dims[1]) && ty <= Int(ue.valid_dims[2]) && tz <= Int(ue.valid_dims[3])
-        i = Int(ue.valid_lo[1]) + tx - 1; j = Int(ue.valid_lo[2]) + ty - 1; k = Int(ue.valid_lo[3]) + tz - 1
-
+    fab_idx, ue, i, j, k, valid = _decode_fab_xyz(tx, ty, zf, max_nz, u_entries)
+    if valid
         u_arr = ue.arr
         e_arr = @inbounds e_entries[fab_idx].arr
-        z0 = zero(FT)
         @inbounds begin
-            dBz_dy = active[2] ? (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * iy : z0
-            dBy_dz = active[3] ? (u_arr[i, j, k + 1, ibx + 1] - u_arr[i, j, k - 1, ibx + 1]) * iz : z0
-            dBx_dz = active[3] ? (u_arr[i, j, k + 1, ibx] - u_arr[i, j, k - 1, ibx]) * iz : z0
-            dBz_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 2] - u_arr[i - 1, j, k, ibx + 2]) * ix : z0
-            dBy_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 1] - u_arr[i - 1, j, k, ibx + 1]) * ix : z0
-            dBx_dy = active[2] ? (u_arr[i, j + 1, k, ibx] - u_arr[i, j - 1, k, ibx]) * iy : z0
-            jx = dBz_dy - dBy_dz; jy = dBx_dz - dBz_dx; jz = dBy_dx - dBx_dy
+            jx, jy, jz = LF._centered_curl_b(u_arr, i, j, k, ibx, ibx + 1, ibx + 2, inv_dx, active)
             j2 = jx * jx + jy * jy + jz * jz
             u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
         end
@@ -305,12 +278,9 @@ function LF._gpu_semi_implicit_mlmg!(solver::LF.FluidSolver{Eq}, dt::Float64)::N
             e_desc = _get_desc(eta_mfs[l])
             d_desc = _get_desc(db_mfs[l])
             inv_dx = _AMREX_FT.(AMReX.inv_cell_size(grid, lev))
-            ix = active[1] ? half_ft * inv_dx[1] : z0_ft
-            iy = active[2] ? half_ft * inv_dx[2] : z0_ft
-            iz = active[3] ? half_ft * inv_dx[3] : z0_ft
             mzf = mz * u_desc.n_fabs
             _semi_mlmg_ohmic_kernel!(cache.backend)(
-                u_desc.entries, e_desc.entries, mz, ibx, ip, active, ix, iy, iz, gm1_dt;
+                u_desc.entries, e_desc.entries, mz, ibx, ip, active, inv_dx, gm1_dt;
                 ndrange = (mx, my, mzf), workgroupsize = _choose_wg(mx, my, mzf; max_threads = 256),
             )
             _semi_mlmg_add_db_kernel!(cache.backend)(
@@ -454,28 +424,18 @@ end
 @kernel function _semi_gmres_ohmic_kernel!(
         u_entries, @Const(e_entries), @Const(dof_entries),
         @Const(max_nz::Int), @Const(ibx::Int), @Const(ip::Int),
-        @Const(active::NTuple{3, Bool}), @Const(ix::FT), @Const(iy::FT), @Const(iz::FT),
+        @Const(active::NTuple{3, Bool}), @Const(inv_dx::NTuple{3, FT}),
         @Const(gm1_dt::FT),
     ) where {FT <: AbstractFloat}
     tx, ty, zf = @index(Global, NTuple)
-    fab_idx = (zf - 1) ÷ max_nz + 1
-    tz = (zf - 1) % max_nz + 1
-    de = @inbounds dof_entries[fab_idx]
-    if tx <= Int(de.valid_dims[1]) && ty <= Int(de.valid_dims[2]) && tz <= Int(de.valid_dims[3])
-        i = Int(de.valid_lo[1]) + tx - 1; j = Int(de.valid_lo[2]) + ty - 1; k = Int(de.valid_lo[3]) + tz - 1
+    fab_idx, de, i, j, k, valid = _decode_fab_xyz(tx, ty, zf, max_nz, dof_entries)
+    if valid
         cid = Int(@inbounds de.arr[i, j, k, 1])
         if cid >= 0
             u_arr = @inbounds u_entries[fab_idx].arr
             e_arr = @inbounds e_entries[fab_idx].arr
-            z0 = zero(FT)
             @inbounds begin
-                dBz_dy = active[2] ? (u_arr[i, j + 1, k, ibx + 2] - u_arr[i, j - 1, k, ibx + 2]) * iy : z0
-                dBy_dz = active[3] ? (u_arr[i, j, k + 1, ibx + 1] - u_arr[i, j, k - 1, ibx + 1]) * iz : z0
-                dBx_dz = active[3] ? (u_arr[i, j, k + 1, ibx] - u_arr[i, j, k - 1, ibx]) * iz : z0
-                dBz_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 2] - u_arr[i - 1, j, k, ibx + 2]) * ix : z0
-                dBy_dx = active[1] ? (u_arr[i + 1, j, k, ibx + 1] - u_arr[i - 1, j, k, ibx + 1]) * ix : z0
-                dBx_dy = active[2] ? (u_arr[i, j + 1, k, ibx] - u_arr[i, j - 1, k, ibx]) * iy : z0
-                jx = dBz_dy - dBy_dz; jy = dBx_dz - dBz_dx; jz = dBy_dx - dBx_dy
+                jx, jy, jz = LF._centered_curl_b(u_arr, i, j, k, ibx, ibx + 1, ibx + 2, inv_dx, active)
                 j2 = jx * jx + jy * jy + jz * jz
                 u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
             end
@@ -602,8 +562,8 @@ function LF._gpu_semi_implicit_gmres!(solver::LF.FluidSolver{Eq}, dt::Float64)::
                             return y
                         end
 
-                        M_op = LinearOperator(
-                            Float64, n_dof, n_dof, true, true,
+                        M_op = LF._MatrixFreeOp(
+                            n_dof,
                             (y, x) -> begin
                                 ydata = _gvec_data(y)
                                 xdata = _gvec_data(x)
@@ -611,18 +571,19 @@ function LF._gpu_semi_implicit_gmres!(solver::LF.FluidSolver{Eq}, dt::Float64)::
                                 return y
                             end,
                         )
-                        A_op = LinearOperator(Float64, n_dof, n_dof, true, true, matvec!)
+                        A_op = LF._MatrixFreeOp(n_dof, matvec!)
 
-                        sol, stats = Krylov.gmres(A_op, rhs; M = M_op, rtol = tol, atol = abstol, itmax = max_iter)
+                        sol = similar(rhs)
+                        niter, solved = LF._krylov_gmres_solve!(
+                            :advance_semi_implicit_resistivity!, sol, A_op, rhs;
+                            M = M_op, rtol = tol, atol = abstol, itmax = max_iter,
+                        )
                         sol_data = _gvec_data(sol)
 
                         if n_cells > 0
-                            ix = active[1] ? half_ft * inv_dx[1] : z0_ft
-                            iy = active[2] ? half_ft * inv_dx[2] : z0_ft
-                            iz = active[3] ? half_ft * inv_dx[3] : z0_ft
                             _semi_gmres_ohmic_kernel!(backend)(
                                 u_desc.entries, e_desc.entries, dof_desc.entries,
-                                mz, ibx, ip, active, ix, iy, iz, gm1_dt;
+                                mz, ibx, ip, active, inv_dx, gm1_dt;
                                 ndrange = (mx, my, mzf), workgroupsize = wg,
                             )
                             _semi_gmres_add_db_kernel!(backend)(
@@ -631,7 +592,7 @@ function LF._gpu_semi_implicit_gmres!(solver::LF.FluidSolver{Eq}, dt::Float64)::
                             )
                             AMReX.sync_julia_stream!()
                         end
-                        return (stats.niter, stats.solved)
+                        return (niter, solved)
                     end
                 end
             end
@@ -870,15 +831,8 @@ function _gpu_explicit_step_unmasked!(
 
     for i_stage in 1:n_stage
         stage = LF.StageInfo(i_stage, n_stage, is_half, is_ta)
-        t_stage = solver.time
-        if is_half && n_stage == 2 && i_stage == 2
-            t_stage = solver.time + 0.5 * dt
-        elseif !is_half && i_stage == 2
-            t_stage = solver.time + dt
-        elseif !is_half && n_stage == 3 && i_stage == 3
-            t_stage = solver.time + 0.5 * dt
-        end
-        dt_stage = _AMREX_FT((is_half && n_stage == 2 && i_stage == 1) ? (0.5 * dt) : dt)
+        t_stage, dt_stage_f64 = LF._stage_time_and_dt(solver.time, dt, stage)
+        dt_stage = _AMREX_FT(dt_stage_f64)
 
         LF.fill_ghost_cells!(solver, t_stage)
         LF.compute_fluxes!(solver)
