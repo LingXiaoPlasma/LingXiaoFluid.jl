@@ -1,4 +1,81 @@
-# Core FluidSolver{Eq, Lim, Flx, Phys} (mirroring FLX FluidSolver.cpp & FluidSolverKernels.h)
+# Core FluidSolver{Eq, Phys} (mirroring FLX FluidSolver.cpp & FluidSolverKernels.h)
+
+@noinline function _cold_call(f::F, solver, args...)::Nothing where {F}
+    Base.inferencebarrier(f)(Base.inferencebarrier(solver), args...)
+    return nothing
+end
+
+@noinline function _update_ionosphere_hook!(solver)::Nothing
+    update_ionosphere!(solver.ionosphere, solver)
+    return nothing
+end
+
+@noinline function _apply_exosphere_hook!(solver, dt::Float64)::Nothing
+    apply_exosphere_sources!(solver, solver.exosphere, dt)
+    return nothing
+end
+
+@noinline function _apply_ionosphere_body_bc_hook!(solver, mf, lev::Int)::Nothing
+    apply_ionosphere_body_bc!(
+        mf, solver.grid, lev, solver.phys, solver.ionosphere;
+        use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
+    )
+    return nothing
+end
+
+@noinline function _ct_save_old_hook!(solver, nlev::Int)::Nothing
+    for lev in 0:(nlev - 1)
+        fb = solver.face_B[lev + 1]
+        fbo = solver.face_B_old[lev + 1]
+        for d in 1:3
+            AMReX.copy_from!(fbo[d], fb[d], 0, 0, 1, 0)
+        end
+    end
+    return nothing
+end
+
+@noinline function _ct_pre_update_hook!(solver, nlev::Int)::Nothing
+    for lev in 0:(nlev - 1)
+        fill_flux_ghosts_ct!(solver, lev)
+        compute_ct_edge_E_level!(solver, lev)
+    end
+    if nlev > 1
+        for lev in (nlev - 1):-1:1
+            rr = AMReX.ref_ratio_tuple(solver.grid, lev - 1)
+            AMReX.average_down_edges!(solver.edge_E[lev + 1], solver.edge_E[lev], rr)
+        end
+    end
+    return nothing
+end
+
+@noinline function _ct_post_update_hook!(solver, nlev::Int, dt_stage::Float64, stage::StageInfo)::Nothing
+    for lev in 0:(nlev - 1)
+        update_ct_face_B_level!(solver, lev, dt_stage, stage)
+    end
+    if nlev > 1
+        for lev in (nlev - 1):-1:1
+            rr = AMReX.ref_ratio_tuple(solver.grid, lev - 1)
+            cgeom = AMReX.geometry(solver.grid, lev - 1)
+            AMReX.average_down_faces!(solver.face_B[lev + 1], solver.face_B[lev], rr, cgeom)
+        end
+    end
+    for lev in 0:(nlev - 1)
+        sync_cell_B_from_face_B_level!(solver, lev)
+    end
+    return nothing
+end
+
+@noinline function _apply_outer_bc_vary!(
+        mf, grid::FluidGrid, lev::Int, bc::BCConfig, phys,
+        time::Float64, vary_fn, use_threading::Bool, tile_buf,
+    )::Nothing
+    apply_outer_bc!(
+        mf, grid, lev, bc, phys;
+        time = time, vary_fn = vary_fn,
+        use_threading = use_threading, tile_buf = tile_buf,
+    )
+    return nothing
+end
 
 """
     FluidSolver(grid::FluidGrid, phys::AbstractPhysics{Eq};
@@ -7,27 +84,25 @@
 
 Multi-level finite-volume fluid/MHD solver parameterized at compile time on:
 - `Eq <: AbstractEquation`: equation traits (`ScalarEq`, `MhdEq`, `MhdHypEq`, `MhdPeEq`, `MhdAnisoPEq`, ...)
-- `Lim <: AbstractLimiter`: TVD slope limiter (`FirstOrderLimiter`, `MinmodLimiter`, `McLimiter`, `Mc3Limiter`)
-- `Flx <: AbstractFluxScheme`: Riemann solver (`RusanovFlux`, `LindeFlux`, `SokolovFlux`, `HlldFlux`)
 - `Phys <: AbstractPhysics{Eq}`: equation physics functor
+
+The limiter and flux scheme are dispatched once per level inside `compute_fluxes_level!`
+so inner FAB and cell loops remain fully specialized with zero heap allocations while
+avoiding recompiling the entire solver for every `(Limiter, Flux)` pair.
 """
 mutable struct FluidSolver{
         Eq <: AbstractEquation,
-        Lim <: AbstractLimiter,
-        Flx <: AbstractFluxScheme,
         Phys <: AbstractPhysics{Eq},
-        U <: AbstractUnitSystem,
-        VF,
     } <: AbstractTimedObject
-    grid::FluidGrid
-    phys::Phys
-    limiter::Lim
-    flux_scheme::Flx
-    solver_cfg::SolverConfig
-    amr_cfg::AmrConfig
-    bc_cfg::BCConfig
-    units::U
-    vary_bc_fn::VF
+    const grid::FluidGrid
+    const phys::Phys
+    const limiter::AbstractLimiter
+    const flux_scheme::AbstractFluxScheme
+    const solver_cfg::SolverConfig
+    const amr_cfg::AmrConfig
+    const bc_cfg::BCConfig
+    const units::AbstractUnitSystem
+    const vary_bc_fn::Any
     # Per-level MultiFabs (indexed 1:n_levels(grid))
     state_new::Vector{AMReX.JlMultiFabAllocated}
     state_old::Vector{AMReX.JlMultiFabAllocated}
@@ -38,29 +113,29 @@ mutable struct FluidSolver{
     edge_E::Vector{NTuple{3, AMReX.JlMultiFabAllocated}}
     edge_flux_regs::Vector{AMReX.JlEdgeFluxRegisterAllocated}
     # BDF2 multi-step previous-step state storage (allocated lazily only when use_bdf2=true)
-    state_prev::Vector{AMReX.JlMultiFabAllocated}
+    const state_prev::Vector{AMReX.JlMultiFabAllocated}
     dt_prev::Float64
-    scratch_pool::ScratchMultiFabPool
+    const scratch_pool::ScratchMultiFabPool
     # Time bookkeeping
     time::Float64
     dt::Float64
     step::Int
-    time_new::Vector{Float64}
-    time_old::Vector{Float64}
+    const time_new::Vector{Float64}
+    const time_old::Vector{Float64}
     # Reusable scratch accumulators & thread tile buffers (eliminates per-step heap allocations)
     _n_bad_acc::Int
     _max_rate_acc::Float64
-    _sample_buf::Vector{Float64}
-    _tile_buf::Vector{_TileEntry}
-    _nbad_buf::Vector{Int}
-    _rate_buf::Vector{Float64}
+    const _sample_buf::Vector{Float64}
+    const _tile_buf::Vector{_TileEntry}
+    const _nbad_buf::Vector{Int}
+    const _rate_buf::Vector{Float64}
     # Optional space-weather couplings (ionosphere electrodynamics & neutral exosphere)
     ionosphere::Any
     exosphere::Any
     # Lazily populated GPU BatchedMFDescriptor / B0 cache (zero CPU impact)
-    _gpu_cache::Base.RefValue{Any}
+    const _gpu_cache::Base.RefValue{Any}
     # Profiling
-    timer::TimerOutput
+    const timer::TimerOutput
 end
 
 @inline LingXiaoBase.simulation_time(s::FluidSolver) = s.time
@@ -141,7 +216,7 @@ function FluidSolver(
         end
     end
 
-    return FluidSolver{Eq, typeof(lim), typeof(flx), Phys, U, typeof(vary_bc_fn)}(
+    return FluidSolver{Eq, Phys}(
         grid, phys, lim, flx, solver_cfg, amr_cfg, bc_cfg, units, vary_bc_fn,
         state_new, state_old, fluxes, flux_regs,
         face_B, face_B_old, edge_E, edge_flux_regs,
@@ -240,21 +315,25 @@ function fill_ghost_cells_level!(solver::FluidSolver{Eq}, lev::Int, time::Float6
         )
         AMReX.fill_boundary!(mf, geom)
     end
-    apply_outer_bc!(
-        mf, solver.grid, lev, solver.bc_cfg, solver.phys;
-        time = time, vary_fn = solver.vary_bc_fn,
-        use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
-    )
+    if solver.vary_bc_fn === nothing
+        apply_outer_bc!(
+            mf, solver.grid, lev, solver.bc_cfg, solver.phys;
+            time = time, vary_fn = nothing,
+            use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
+        )
+    else
+        _apply_outer_bc_vary!(
+            mf, solver.grid, lev, solver.bc_cfg, solver.phys,
+            time, solver.vary_bc_fn, solver.solver_cfg.use_threading, solver._tile_buf,
+        )
+    end
     if solver.ionosphere === nothing || !solver.ionosphere.active
         apply_body_bc!(
             mf, solver.grid, lev, solver.phys;
             use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
         )
     else
-        apply_ionosphere_body_bc!(
-            mf, solver.grid, lev, solver.phys, solver.ionosphere;
-            use_threading = solver.solver_cfg.use_threading, tile_buf = solver._tile_buf,
-        )
+        _cold_call(_apply_ionosphere_body_bc_hook!, solver, mf, lev)
     end
     return nothing
 end
@@ -467,31 +546,32 @@ end
 end
 
 @inline function _compute_fluxes_dir_level!(
-        solver::FluidSolver{Eq, Lim, Flx, Phys}, u_mf, f_mf,
+        solver::FluidSolver{Eq, Phys}, u_mf, f_mf,
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
-        lim_use::LimUse, beta::Float64, nv::Val{NV}, nfc::Val{NFC}, ::Val{Dir}, lev::Int,
-    ) where {Eq, Lim, Flx, Phys, LimUse <: AbstractLimiter, NV, NFC, Dir}
+        lim_use::LimUse, flx_use::FlxUse, beta::Float64,
+        nv::Val{NV}, nfc::Val{NFC}, ::Val{Dir}, lev::Int,
+    ) where {Eq, Phys, LimUse <: AbstractLimiter, FlxUse <: AbstractFluxScheme, NV, NFC, Dir}
     if !solver.grid.active_dirs[Dir]
         AMReX.set_val!(f_mf, 0.0)
         return nothing
     end
     if solver.grid.is_gpu
-        return _gpu_compute_fluxes_dir_level!(solver, lev, lim_use, Val(Dir))
+        return _gpu_compute_fluxes_dir_level!(solver, lev, lim_use, flx_use, Val(Dir))
     end
     _each_fab(f_mf, solver.solver_cfg.use_threading, solver._tile_buf; allow_tiling = true) do mfi, fbx, f_arr
         rx, ry, rz = AMReX.bounds(fbx)
         u_arr = AMReX.array4(u_mf, mfi)
         _compute_fluxes_dir_fab!(
             u_arr, f_arr, rx, ry, rz, Val(Dir), plo, dx,
-            solver.phys, lim_use, solver.flux_scheme, beta, nv, nfc,
+            solver.phys, lim_use, flx_use, beta, nv, nfc,
         )
     end
     return nothing
 end
 
 function _compute_fluxes_level_typed!(
-        solver::FluidSolver{Eq, Lim, Flx, Phys}, lev::Int, lim_use::LimUse,
-    ) where {Eq, Lim, Flx, Phys, LimUse <: AbstractLimiter}
+        solver::FluidSolver{Eq, Phys}, lev::Int, lim_use::LimUse, flx_use::FlxUse,
+    ) where {Eq, Phys, LimUse <: AbstractLimiter, FlxUse <: AbstractFluxScheme}
     u_mf = solver.state_new[lev + 1]
     plo = AMReX.prob_lo(solver.grid, lev)
     dx = AMReX.cell_size(solver.grid, lev)
@@ -505,9 +585,9 @@ function _compute_fluxes_level_typed!(
         solver.grid.active_dirs[3] && AMReX.set_val!(fz_mf, NaN)
     end
 
-    _compute_fluxes_dir_level!(solver, u_mf, fx_mf, plo, dx, lim_use, beta, nv, nfc, Val(1), lev)
-    _compute_fluxes_dir_level!(solver, u_mf, fy_mf, plo, dx, lim_use, beta, nv, nfc, Val(2), lev)
-    _compute_fluxes_dir_level!(solver, u_mf, fz_mf, plo, dx, lim_use, beta, nv, nfc, Val(3), lev)
+    _compute_fluxes_dir_level!(solver, u_mf, fx_mf, plo, dx, lim_use, flx_use, beta, nv, nfc, Val(1), lev)
+    _compute_fluxes_dir_level!(solver, u_mf, fy_mf, plo, dx, lim_use, flx_use, beta, nv, nfc, Val(2), lev)
+    _compute_fluxes_dir_level!(solver, u_mf, fz_mf, plo, dx, lim_use, flx_use, beta, nv, nfc, Val(3), lev)
     if Eq <: AbstractSingleFluidMhd &&
             (phys_uses_nonideal(solver.phys, solver.solver_cfg.use_semi_implicit))
         add_hall_resistive_fluxes_level!(solver, lev)
@@ -515,12 +595,47 @@ function _compute_fluxes_level_typed!(
     return nothing
 end
 
-function compute_fluxes_level!(solver::FluidSolver{Eq, Lim, Flx, Phys}, lev::Int; force_first_order::Bool = false) where {Eq, Lim, Flx, Phys}
-    if force_first_order
-        return _compute_fluxes_level_typed!(solver, lev, FirstOrderLimiter())
-    else
-        return _compute_fluxes_level_typed!(solver, lev, solver.limiter)
+@inline function _dispatch_flux_scheme!(
+        solver::FluidSolver{Eq, Phys}, lev::Int, lim_use::LimUse, flx::AbstractFluxScheme,
+    ) where {Eq, Phys, LimUse <: AbstractLimiter}
+    if flx isa RusanovFlux
+        return _compute_fluxes_level_typed!(solver, lev, lim_use, flx)
+    elseif flx isa LindeFlux
+        return _compute_fluxes_level_typed!(solver, lev, lim_use, flx)
+    elseif flx isa SokolovFlux
+        return _compute_fluxes_level_typed!(solver, lev, lim_use, flx)
+    elseif flx isa HlldFlux
+        return _compute_fluxes_level_typed!(solver, lev, lim_use, flx)
     end
+    return _compute_fluxes_level_typed!(solver, lev, lim_use, flx)
+end
+
+@inline function _dispatch_limiter_and_flux!(
+        solver::FluidSolver{Eq, Phys}, lev::Int, lim::AbstractLimiter, flx::AbstractFluxScheme,
+    ) where {Eq, Phys}
+    if lim isa FirstOrderLimiter
+        return _dispatch_flux_scheme!(solver, lev, lim, flx)
+    elseif lim isa MinmodLimiter
+        return _dispatch_flux_scheme!(solver, lev, lim, flx)
+    elseif lim isa McLimiter
+        return _dispatch_flux_scheme!(solver, lev, lim, flx)
+    elseif lim isa Mc3Limiter
+        return _dispatch_flux_scheme!(solver, lev, lim, flx)
+    elseif lim isa Weno3Limiter
+        return _dispatch_flux_scheme!(solver, lev, lim, flx)
+    elseif lim isa WenoZ5Limiter
+        return _dispatch_flux_scheme!(solver, lev, lim, flx)
+    elseif lim isa PpmLimiter
+        return _dispatch_flux_scheme!(solver, lev, lim, flx)
+    end
+    return _dispatch_flux_scheme!(solver, lev, lim, flx)
+end
+
+function compute_fluxes_level!(solver::FluidSolver{Eq, Phys}, lev::Int; force_first_order::Bool = false) where {Eq, Phys}
+    if force_first_order
+        return _dispatch_flux_scheme!(solver, lev, FirstOrderLimiter(), solver.flux_scheme)
+    end
+    return _dispatch_limiter_and_flux!(solver, lev, solver.limiter, solver.flux_scheme)
 end
 
 function compute_fluxes!(solver::FluidSolver)
@@ -555,17 +670,16 @@ end
 # 4. Cell Update Kernel (+ Optional First-Order Positivity Fix FOFC)
 # ==============================================================================
 
-function _update_cells_fab!(
+@inline function _update_cells_fab_impl!(
         u0_arr, u_arr, cs_arr,
         fx_arr, fy_arr, fz_arr,
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        ::Val{ActiveDirs},
+        ax1::Bool, ax2::Bool, ax3::Bool,
         dt::Float64, cfl::Float64, stage::StageInfo,
         phys::Phys, ::Val{NV}, ::Val{NF}, ::Val{NFC},
         body_fix_b::Bool = true,
-    )::Int where {ActiveDirs, Eq, Phys <: AbstractPhysics{Eq}, NV, NF, NFC}
-    ax1, ax2, ax3 = ActiveDirs
+    )::Int where {Eq, Phys <: AbstractPhysics{Eq}, NV, NF, NFC}
     ix = ax1 ? inv_dx[1] : 0.0
     iy = ax2 ? inv_dx[2] : 0.0
     iz = ax3 ? inv_dx[3] : 0.0
@@ -646,6 +760,24 @@ function _update_cells_fab!(
     return n_bad
 end
 
+function _update_cells_fab!(
+        u0_arr, u_arr, cs_arr,
+        fx_arr, fy_arr, fz_arr,
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        ::Val{ActiveDirs},
+        dt::Float64, cfl::Float64, stage::StageInfo,
+        phys::Phys, nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
+        body_fix_b::Bool = true,
+    )::Int where {ActiveDirs, Eq, Phys <: AbstractPhysics{Eq}, NV, NF, NFC}
+    ax1, ax2, ax3 = ActiveDirs
+    return _update_cells_fab_impl!(
+        u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr,
+        rx, ry, rz, plo, dx, inv_dx, ax1, ax2, ax3,
+        dt, cfl, stage, phys, nv, nf, nfc, body_fix_b,
+    )
+end
+
 @inline function _update_cells_fab!(
         u0_arr, u_arr, cs_arr,
         fx_arr, fy_arr, fz_arr,
@@ -656,31 +788,12 @@ end
         phys::Phys, nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
         body_fix_b::Bool = true,
     )::Int where {Phys, NV, NF, NFC}
-    return if active_dirs[1]
-        if active_dirs[2]
-            if active_dirs[3]
-                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, true, true)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
-            else
-                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, true, false)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
-            end
-        elseif active_dirs[3]
-            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, false, true)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
-        else
-            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((true, false, false)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
-        end
-    else
-        if active_dirs[2]
-            if active_dirs[3]
-                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, true, true)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
-            else
-                return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, true, false)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
-            end
-        elseif active_dirs[3]
-            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, false, true)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
-        else
-            return _update_cells_fab!(u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr, rx, ry, rz, plo, dx, inv_dx, Val((false, false, false)), dt, cfl, stage, phys, nv, nf, nfc, body_fix_b)
-        end
-    end
+    return _update_cells_fab_impl!(
+        u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr,
+        rx, ry, rz, plo, dx, inv_dx,
+        active_dirs[1], active_dirs[2], active_dirs[3],
+        dt, cfl, stage, phys, nv, nf, nfc, body_fix_b,
+    )
 end
 
 function _update_cells_level_serial!(
@@ -804,29 +917,53 @@ function _update_cells_level_typed!(
     )
 end
 
+@noinline function _update_cells_level_general!(
+        solver::FluidSolver{Eq}, lev::Int, dt_stage::Float64, stage::StageInfo, ad::NTuple{3, Bool},
+    )::Int where {Eq}
+    if solver.grid.is_gpu
+        return _gpu_update_cells_level!(solver, lev, dt_stage, stage, Val(ad))
+    end
+    u0_mf = solver.state_old[lev + 1]
+    u_mf = solver.state_new[lev + 1]
+    cs_mf = solver.grid.cell_status[lev + 1]
+    fx_mf, fy_mf, fz_mf = solver.fluxes[lev + 1]
+    plo = AMReX.prob_lo(solver.grid, lev)
+    dx = AMReX.cell_size(solver.grid, lev)
+    inv_dx = AMReX.inv_cell_size(solver.grid, lev)
+    nv = Val(nvar(Eq))
+    nf = Val(nflux(Eq))
+    nfc = Val(nface_comp(solver.phys))
+    cfl = solver.solver_cfg.cfl
+    fix_b = solver.grid.config.body_fix_b
+    phys = solver.phys
+    solver._n_bad_acc = 0
+    AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        solver._n_bad_acc += _update_cells_fab_impl!(
+            AMReX.array4(u0_mf, mfi),
+            u_arr,
+            AMReX.iarray4(cs_mf, mfi),
+            AMReX.array4(fx_mf, mfi),
+            AMReX.array4(fy_mf, mfi),
+            AMReX.array4(fz_mf, mfi),
+            rx, ry, rz, plo, dx, inv_dx, ad[1], ad[2], ad[3],
+            dt_stage, cfl, stage,
+            phys, nv, nf, nfc, fix_b,
+        )
+    end
+    return solver._n_bad_acc
+end
+
 function update_cells_level!(solver::FluidSolver, lev::Int, dt_stage::Float64, stage::StageInfo)::Int
     ad = solver.grid.active_dirs
-    return if ad[1]
-        if ad[2]
-            return ad[3] ?
-                _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, true, true))) :
-                _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, true, false)))
-        elseif ad[3]
-            return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, false, true)))
-        else
-            return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, false, false)))
-        end
-    else
-        if ad[2]
-            return ad[3] ?
-                _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((false, true, true))) :
-                _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((false, true, false)))
-        elseif ad[3]
-            return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((false, false, true)))
-        else
-            return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((false, false, false)))
-        end
+    if ad == (true, true, true)
+        return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, true, true)))
+    elseif ad == (true, true, false)
+        return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, true, false)))
+    elseif ad == (true, false, false)
+        return _update_cells_level_typed!(solver, lev, dt_stage, stage, Val((true, false, false)))
     end
+    return _update_cells_level_general!(solver, lev, dt_stage, stage, ad)
 end
 
 function update_cells!(solver::FluidSolver{Eq}, dt_stage::Float64, stage::StageInfo) where {Eq}
@@ -909,7 +1046,7 @@ function after_step!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
         end
     end
     if has_exo
-        apply_exosphere_sources!(solver, solver.exosphere, dt)
+        _cold_call(_apply_exosphere_hook!, solver, dt)
     end
     return nothing
 end
@@ -1120,12 +1257,12 @@ SSP-RK2/3) or Berger-Oliger level subcycling (`solver_cfg.use_subcycling == true
 function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
     @timeit solver.timer "advance!" begin
         if solver.solver_cfg.use_implicit
-            advance_implicit!(solver, dt)
+            _cold_call(advance_implicit!, solver, dt)
             return solver
         end
         _with_gpu_stream(solver.grid; sync_on_exit = false) do
             if solver.solver_cfg.use_subcycling && n_levels(solver.grid) > 1
-                advance_subcycled!(solver, 0, solver.time, dt)
+                _cold_call(advance_subcycled!, solver, 0, solver.time, dt)
                 after_step!(solver, dt)
                 if solver.solver_cfg.is_time_accurate
                     solver.time += dt
@@ -1135,7 +1272,7 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
             end
 
             if solver.ionosphere !== nothing
-                update_ionosphere!(solver.ionosphere, solver)
+                _cold_call(_update_ionosphere_hook!, solver)
             end
 
             nlev = n_levels(solver.grid)
@@ -1143,15 +1280,9 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
             use_ct = solver.solver_cfg.use_ct
             for lev in 0:(nlev - 1)
                 AMReX.copy_from!(solver.state_old[lev + 1], solver.state_new[lev + 1], 0, 0, nv, 0)
-                if use_ct
-                    fb = solver.face_B[lev + 1]
-                    fbo = solver.face_B_old[lev + 1]
-                    for d in 1:3
-                        AMReX.copy_from!(fbo[d], fb[d], 0, 0, 1, 0)
-                    end
-                end
                 solver.time_old[lev + 1] = solver.time
             end
+            use_ct && _cold_call(_ct_save_old_hook!, solver, nlev)
 
             n_stage = solver.solver_cfg.n_stage
             is_half = solver.solver_cfg.is_half_step
@@ -1172,41 +1303,16 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
 
                 fill_ghost_cells!(solver, t_stage)
                 compute_fluxes!(solver)
-                if use_ct
-                    for lev in 0:(nlev - 1)
-                        fill_flux_ghosts_ct!(solver, lev)
-                        compute_ct_edge_E_level!(solver, lev)
-                    end
-                    if nlev > 1
-                        for lev in (nlev - 1):-1:1
-                            rr = AMReX.ref_ratio_tuple(solver.grid, lev - 1)
-                            AMReX.average_down_edges!(solver.edge_E[lev + 1], solver.edge_E[lev], rr)
-                        end
-                    end
-                end
+                use_ct && _cold_call(_ct_pre_update_hook!, solver, nlev)
                 replace_coarse_fluxes!(solver)
                 update_cells!(solver, dt_stage, stage)
                 average_down!(solver)
-                if use_ct
-                    for lev in 0:(nlev - 1)
-                        update_ct_face_B_level!(solver, lev, dt_stage, stage)
-                    end
-                    if nlev > 1
-                        for lev in (nlev - 1):-1:1
-                            rr = AMReX.ref_ratio_tuple(solver.grid, lev - 1)
-                            cgeom = AMReX.geometry(solver.grid, lev - 1)
-                            AMReX.average_down_faces!(solver.face_B[lev + 1], solver.face_B[lev], rr, cgeom)
-                        end
-                    end
-                    for lev in 0:(nlev - 1)
-                        sync_cell_B_from_face_B_level!(solver, lev)
-                    end
-                end
+                use_ct && _cold_call(_ct_post_update_hook!, solver, nlev, dt_stage, stage)
             end
 
             after_step!(solver, dt)
             if solver.solver_cfg.use_semi_implicit && Eq <: AbstractSingleFluidMhd
-                advance_semi_implicit_resistivity!(solver, dt)
+                _cold_call(advance_semi_implicit_resistivity!, solver, dt)
             end
             if is_ta
                 solver.time += dt
@@ -1230,7 +1336,7 @@ function LingXiaoBase.step!(solver::FluidSolver; dt::Union{Nothing, Float64} = n
     solver.dt = dt_use
     advance!(solver, dt_use)
     if solver.amr_cfg.regrid_interval > 0 && solver.step % solver.amr_cfg.regrid_interval == 0
-        regrid!(solver, solver.time)
+        _cold_call(regrid!, solver, solver.time)
     end
     return dt_use
 end

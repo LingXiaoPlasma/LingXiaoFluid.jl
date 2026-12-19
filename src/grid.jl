@@ -11,18 +11,18 @@ Supports 1D (`ny == 1 && nz == 1`), fake-2D (`nz == 1`), and full 3D grids, as w
 wrapping an existing `AMReX.AmrCore` for native shared-grid coupling with `LingXiaoPIC.jl`.
 """
 mutable struct FluidGrid <: AbstractAMReXGrid{3}
-    config::GridConfig
-    amr::AMReX.JlAmrCoreAllocated
-    geoms::Vector{AMReX.JlGeometryAllocated}
-    domain_lo::Vector{NTuple{3, Int}}
-    domain_hi::Vector{NTuple{3, Int}}
-    cell_status::Vector{AMReX.JliMultiFabAllocated}
-    is_fake_1d::Bool
-    is_fake_2d::Bool
-    ndim::Int
-    active_dirs::NTuple{3, Bool}
-    is_gpu::Bool
-    refine_shapes::Vector{AbstractGeoShape}
+    const config::GridConfig
+    const amr::AMReX.JlAmrCoreAllocated
+    const geoms::Vector{AMReX.JlGeometryAllocated}
+    const domain_lo::Vector{NTuple{3, Int}}
+    const domain_hi::Vector{NTuple{3, Int}}
+    const cell_status::Vector{AMReX.JliMultiFabAllocated}
+    const is_fake_1d::Bool
+    const is_fake_2d::Bool
+    const ndim::Int
+    const active_dirs::NTuple{3, Bool}
+    const is_gpu::Bool
+    const refine_shapes::Vector{AbstractGeoShape}
 end
 
 function _cache_domain_bounds(geoms::Vector{AMReX.JlGeometryAllocated})
@@ -130,8 +130,10 @@ end
 
 function rebuild_status_masks!(g::FluidGrid)
     nlev = n_levels(g)
-    g.geoms = cache_level_geometries(g.amr)
-    g.domain_lo, g.domain_hi = _cache_domain_bounds(g.geoms)
+    copy!(g.geoms, cache_level_geometries(g.amr))
+    dlo, dhi = _cache_domain_bounds(g.geoms)
+    copy!(g.domain_lo, dlo)
+    copy!(g.domain_hi, dhi)
     resize!(g.cell_status, nlev)
     ng = g.config.n_ghost
     for lev in 0:(nlev - 1)

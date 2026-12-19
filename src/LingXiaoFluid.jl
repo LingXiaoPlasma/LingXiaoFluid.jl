@@ -167,7 +167,7 @@ export extract_fac!, update_ionosphere!, apply_ionosphere_body_bc!, apply_exosph
             plo = (0.0, 0.0, 0.0)
             dx = (0.1, 0.1, 1.0)
             inv_dx = (10.0, 10.0, 1.0)
-            for flx in (RusanovFlux(), HlldFlux())
+            for flx in (RusanovFlux(), LindeFlux(), HlldFlux())
                 for lim_w in (MinmodLimiter(), McLimiter(), Mc3Limiter())
                     _compute_fluxes_dir_fab!(
                         u_v, fx_v, 1:3, 1:2, 0:0, Val(1), plo, dx, phys, lim_w, flx, 1.2,
@@ -179,6 +179,15 @@ export extract_fac!, update_ionosphere!, apply_ionosphere_body_bc!, apply_exosph
                     )
                 end
             end
+            nfc_b0 = nface_comp(phys_b0)
+            fb0_raw = zeros(Float64, 6 * 6 * 1 * nfc_b0)
+            GC.@preserve fb0_raw begin
+                fb0_v = AMReX.Array4View{Float64}(pointer(fb0_raw), (-1, -1, 0), (6, 6, 1, nfc_b0))
+                _compute_fluxes_dir_fab!(
+                    u_v, fb0_v, 1:3, 1:2, 0:0, Val(1), plo, dx, phys_b0, Mc3Limiter(), LindeFlux(), 1.2,
+                    Val(nv_mhd), Val(nfc_b0),
+                )
+            end
             _update_cells_fab!(
                 u0_v, u_v, cs_v, fx_v, fy_v, fz_v,
                 1:2, 1:2, 0:0, plo, dx, inv_dx, (true, true, false),
@@ -187,12 +196,12 @@ export extract_fac!, update_ionosphere!, apply_ionosphere_body_bc!, apply_exosph
             )
         end
 
-        PhysT = typeof(phys)
         precompile(FluidGrid, (GridConfig,))
-        precompile(Core.kwcall, (NamedTuple{(:solver_cfg,), Tuple{SolverConfig}}, Type{FluidSolver}, FluidGrid, PhysT))
-        for LimT in (MinmodLimiter, McLimiter, Mc3Limiter), FlxT in (RusanovFlux, HlldFlux)
-            SolverT = FluidSolver{MhdEq, LimT, FlxT, PhysT, NormalizedUnits, Nothing}
+        for p_item in (phys, phys_b0)
+            PhysT = typeof(p_item)
+            SolverT = FluidSolver{MhdEq, PhysT}
             precompile(FluidSolver, (FluidGrid, PhysT))
+            precompile(Core.kwcall, (NamedTuple{(:solver_cfg,), Tuple{SolverConfig}}, Type{FluidSolver}, FluidGrid, PhysT))
             precompile(init_state!, (SolverT, OrszagTangIC))
             precompile(fill_ghost_cells!, (SolverT, Float64))
             precompile(fill_ghost_cells_level!, (SolverT, Int, Float64))

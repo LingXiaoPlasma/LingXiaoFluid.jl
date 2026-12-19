@@ -33,7 +33,7 @@ function _ka_ext_missing(fn::AbstractString)
 end
 
 @noinline function _gpu_compute_fluxes_dir_level!(
-        ::Any, ::Int, ::Any, ::Val{Dir},
+        ::Any, ::Int, ::Any, ::Any, ::Val{Dir},
     )::Nothing where {Dir}
     return _ka_ext_missing("_gpu_compute_fluxes_dir_level!")
 end

@@ -176,7 +176,14 @@ function fill_ghost_cells_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Fl
         end
         AMReX.fill_boundary!(mf, geom)
     end
-    apply_outer_bc!(mf, solver.grid, lev, solver.bc_cfg, solver.phys; time = time, vary_fn = solver.vary_bc_fn)
+    if solver.vary_bc_fn === nothing
+        apply_outer_bc!(mf, solver.grid, lev, solver.bc_cfg, solver.phys; time = time, vary_fn = nothing)
+    else
+        _apply_outer_bc_vary!(
+            mf, solver.grid, lev, solver.bc_cfg, solver.phys, time,
+            solver.vary_bc_fn, false, nothing,
+        )
+    end
     apply_body_bc!(mf, solver.grid, lev, solver.phys)
     return nothing
 end

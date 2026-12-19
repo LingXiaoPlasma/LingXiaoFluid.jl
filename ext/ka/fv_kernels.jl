@@ -97,7 +97,7 @@ function _launch_flux_dir!(
 end
 
 function LF._gpu_compute_fluxes_dir_level!(
-        solver::LF.FluidSolver{Eq}, lev::Int, lim_use, ::Val{Dir},
+        solver::LF.FluidSolver{Eq}, lev::Int, lim_use, flx_use, ::Val{Dir},
     )::Nothing where {Eq, Dir}
     cache = _get_gpu_cache(solver)
     l = lev + 1
@@ -108,7 +108,7 @@ function LF._gpu_compute_fluxes_dir_level!(
     b0_entries = _needs_tabulated_b0(solver.phys) ? cache.b0_face_descs[l][Dir].entries : nothing
     return _launch_flux_dir!(
         cache.backend, u_desc, f_desc, b0_entries,
-        plo, dx, cache.phys_dev, lim_use, solver.flux_scheme,
+        plo, dx, cache.phys_dev, lim_use, flx_use,
         _AMREX_FT(solver.solver_cfg.limiter_beta),
         Val(Dir), Val(LF.nvar(Eq)), Val(LF.nface_comp(solver.phys)),
     )
