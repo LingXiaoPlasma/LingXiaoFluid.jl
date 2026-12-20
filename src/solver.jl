@@ -731,6 +731,7 @@ end
         dt::Float64, cfl::Float64, stage::StageInfo,
         phys::Phys, ::Val{NV}, ::Val{NF}, ::Val{NFC},
         body_fix_b::Bool = true,
+        use_active_mask::Bool = false,
     )::Int where {Eq, Phys <: AbstractPhysics{Eq}, NV, NF, NFC}
     ix = ax1 ? inv_dx[1] : 0.0
     iy = ax2 ? inv_dx[2] : 0.0
@@ -765,6 +766,9 @@ end
                     end
                 end
             end
+            continue
+        end
+        if use_active_mask && !(Bit.is_kinetic_active(s) || Bit.is_kinetic_buffer(s))
             continue
         end
 
@@ -876,12 +880,13 @@ function _update_cells_fab!(
         dt::Float64, cfl::Float64, stage::StageInfo,
         phys::Phys, nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
         body_fix_b::Bool = true,
+        use_active_mask::Bool = false,
     )::Int where {ActiveDirs, Eq, Phys <: AbstractPhysics{Eq}, NV, NF, NFC}
     ax1, ax2, ax3 = ActiveDirs
     return _update_cells_fab_impl!(
         u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr,
         rx, ry, rz, plo, dx, inv_dx, ax1, ax2, ax3,
-        dt, cfl, stage, phys, nv, nf, nfc, body_fix_b,
+        dt, cfl, stage, phys, nv, nf, nfc, body_fix_b, use_active_mask,
     )
 end
 
@@ -894,12 +899,13 @@ end
         dt::Float64, cfl::Float64, stage::StageInfo,
         phys::Phys, nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
         body_fix_b::Bool = true,
+        use_active_mask::Bool = false,
     )::Int where {Phys, NV, NF, NFC}
     return _update_cells_fab_impl!(
         u0_arr, u_arr, cs_arr, fx_arr, fy_arr, fz_arr,
         rx, ry, rz, plo, dx, inv_dx,
         active_dirs[1], active_dirs[2], active_dirs[3],
-        dt, cfl, stage, phys, nv, nf, nfc, body_fix_b,
+        dt, cfl, stage, phys, nv, nf, nfc, body_fix_b, use_active_mask,
     )
 end
 
@@ -909,6 +915,7 @@ function _update_cells_level_serial!(
         ::Val{ActiveDirs}, dt_stage::Float64, cfl::Float64, stage::StageInfo,
         nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
         body_fix_b::Bool = true,
+        use_active_mask::Bool = false,
     )::Int where {ActiveDirs, NV, NF, NFC}
     solver._n_bad_acc = 0
     phys = solver.phys
@@ -923,7 +930,7 @@ function _update_cells_level_serial!(
             AMReX.array4(fz_mf, mfi),
             rx, ry, rz, plo, dx, inv_dx, Val(ActiveDirs),
             dt_stage, cfl, stage,
-            phys, nv, nf, nfc, body_fix_b,
+            phys, nv, nf, nfc, body_fix_b, use_active_mask,
         )
     end
     return solver._n_bad_acc
@@ -936,6 +943,7 @@ end
         ::Val{ActiveDirs}, dt_stage::Float64, cfl::Float64, stage::StageInfo,
         phys::Phys, nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
         body_fix_b::Bool = true,
+        use_active_mask::Bool = false,
     )::Int where {ActiveDirs, Phys, NV, NF, NFC}
     length(nbuf) < ntiles && resize!(nbuf, ntiles)
     Threads.@threads :static for idx in 1:ntiles
@@ -951,7 +959,7 @@ end
             AMReX.array4(fz_mf, th),
             rx, ry, rz, plo, dx, inv_dx, Val(ActiveDirs),
             dt_stage, cfl, stage,
-            phys, nv, nf, nfc, body_fix_b,
+            phys, nv, nf, nfc, body_fix_b, use_active_mask,
         )
     end
     total_bad = 0
@@ -967,6 +975,7 @@ end
         ::Val{ActiveDirs}, dt_stage::Float64, cfl::Float64, stage::StageInfo,
         nv::Val{NV}, nf::Val{NF}, nfc::Val{NFC},
         body_fix_b::Bool = true,
+        use_active_mask::Bool = false,
     )::Int where {ActiveDirs, NV, NF, NFC}
     nloc = Int(AMReX.local_size(u_mf))
     nloc == 0 && return 0
@@ -982,14 +991,14 @@ end
             AMReX.array4(u0_mf, th1), e1[2], AMReX.iarray4(cs_mf, th1),
             AMReX.array4(fx_mf, th1), AMReX.array4(fy_mf, th1), AMReX.array4(fz_mf, th1),
             rx1, ry1, rz1, plo, dx, inv_dx, Val(ActiveDirs),
-            dt_stage, cfl, stage, solver.phys, nv, nf, nfc, body_fix_b,
+            dt_stage, cfl, stage, solver.phys, nv, nf, nfc, body_fix_b, use_active_mask,
         )
     end
     return _update_cells_run_threaded!(
         tbuf, solver._nbad_buf, ntiles,
         u0_mf, cs_mf, fx_mf, fy_mf, fz_mf,
         plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage,
-        solver.phys, nv, nf, nfc, body_fix_b,
+        solver.phys, nv, nf, nfc, body_fix_b, use_active_mask,
     )
 end
 
@@ -1011,16 +1020,17 @@ function _update_cells_level_typed!(
     nfc = Val(nface_comp(solver.phys))
     cfl = solver.solver_cfg.cfl
     fix_b = solver.grid.config.body_fix_b
+    use_active_mask = solver.solver_cfg.use_active_cell_mask
 
     if !solver.solver_cfg.use_threading || Threads.nthreads() <= 1
         return _update_cells_level_serial!(
             solver, u0_mf, u_mf, cs_mf, fx_mf, fy_mf, fz_mf,
-            plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc, fix_b,
+            plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc, fix_b, use_active_mask,
         )
     end
     return _update_cells_level_threaded!(
         solver, u0_mf, u_mf, cs_mf, fx_mf, fy_mf, fz_mf,
-        plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc, fix_b,
+        plo, dx, inv_dx, Val(ActiveDirs), dt_stage, cfl, stage, nv, nf, nfc, fix_b, use_active_mask,
     )
 end
 
@@ -1042,6 +1052,7 @@ end
     nfc = Val(nface_comp(solver.phys))
     cfl = solver.solver_cfg.cfl
     fix_b = solver.grid.config.body_fix_b
+    use_active_mask = solver.solver_cfg.use_active_cell_mask
     phys = solver.phys
     solver._n_bad_acc = 0
     AMReX.each_fab(u_mf) do mfi, vbx, u_arr
@@ -1055,7 +1066,7 @@ end
             AMReX.array4(fz_mf, mfi),
             rx, ry, rz, plo, dx, inv_dx, ad[1], ad[2], ad[3],
             dt_stage, cfl, stage,
-            phys, nv, nf, nfc, fix_b,
+            phys, nv, nf, nfc, fix_b, use_active_mask,
         )
     end
     return solver._n_bad_acc
@@ -1168,10 +1179,15 @@ function _level_dt_fab(
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         active::NTuple{3, Bool}, phys::Phys, nv::Val{NV},
+        use_active_mask::Bool = false,
     )::Float64 where {Phys, NV}
     local_max = 0.0
     @inbounds for k in rz, j in ry, i in rx
-        Bit.is_true_leaf(cs_arr[i, j, k, 1]) || continue
+        s = cs_arr[i, j, k, 1]
+        Bit.is_true_leaf(s) || continue
+        if use_active_mask && !(Bit.is_kinetic_active(s) || Bit.is_kinetic_buffer(s))
+            continue
+        end
         uc = _load_svec(u_arr, i, j, k, nv)
         rate = _cell_wave_rate(phys, uc, plo, dx, inv_dx, active, i, j, k)
         rate > local_max && (local_max = rate)
@@ -1183,12 +1199,13 @@ function _level_dt_serial(
         solver::FluidSolver, u_mf, cs_mf,
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         active::NTuple{3, Bool}, phys::Phys, nv::Val{NV},
+        use_active_mask::Bool = false,
     )::Float64 where {Phys, NV}
     solver._max_rate_acc = 0.0
     AMReX.each_fab(u_mf) do mfi, vbx, u_arr
         rx, ry, rz = AMReX.bounds(vbx)
         cs_arr = AMReX.iarray4(cs_mf, mfi)
-        local_max = _level_dt_fab(u_arr, cs_arr, rx, ry, rz, plo, dx, inv_dx, active, phys, nv)
+        local_max = _level_dt_fab(u_arr, cs_arr, rx, ry, rz, plo, dx, inv_dx, active, phys, nv, use_active_mask)
         local_max > solver._max_rate_acc && (solver._max_rate_acc = local_max)
     end
     return solver._max_rate_acc
@@ -1198,6 +1215,7 @@ end
         tbuf::Vector{_TileEntry}, rbuf::Vector{Float64}, ntiles::Int,
         cs_mf, plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         active::NTuple{3, Bool}, phys::Phys, nv::Val{NV},
+        use_active_mask::Bool = false,
     )::Float64 where {Phys, NV}
     length(rbuf) < ntiles && resize!(rbuf, ntiles)
     Threads.@threads :static for idx in 1:ntiles
@@ -1206,7 +1224,7 @@ end
         rx, ry, rz = AMReX.bounds(th.vbx)
         @inbounds rbuf[idx] = _level_dt_fab(
             entry[2], AMReX.iarray4(cs_mf, th),
-            rx, ry, rz, plo, dx, inv_dx, active, phys, nv,
+            rx, ry, rz, plo, dx, inv_dx, active, phys, nv, use_active_mask,
         )
     end
     m = 0.0
@@ -1221,6 +1239,7 @@ end
         solver::FluidSolver, u_mf, cs_mf,
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         active::NTuple{3, Bool}, phys::Phys, nv::Val{NV},
+        use_active_mask::Bool = false,
     )::Float64 where {Phys, NV}
     nloc = Int(AMReX.local_size(u_mf))
     nloc == 0 && return 0.0
@@ -1232,9 +1251,9 @@ end
         e1 = @inbounds tbuf[1]
         th1 = e1[1]
         rx1, ry1, rz1 = AMReX.bounds(th1.vbx)
-        return _level_dt_fab(e1[2], AMReX.iarray4(cs_mf, th1), rx1, ry1, rz1, plo, dx, inv_dx, active, phys, nv)
+        return _level_dt_fab(e1[2], AMReX.iarray4(cs_mf, th1), rx1, ry1, rz1, plo, dx, inv_dx, active, phys, nv, use_active_mask)
     end
-    return _level_dt_run_threaded(tbuf, solver._rate_buf, ntiles, cs_mf, plo, dx, inv_dx, active, phys, nv)
+    return _level_dt_run_threaded(tbuf, solver._rate_buf, ntiles, cs_mf, plo, dx, inv_dx, active, phys, nv, use_active_mask)
 end
 
 function compute_level_dt(solver::FluidSolver{Eq}, lev::Int)::Float64 where {Eq}
@@ -1249,11 +1268,12 @@ function compute_level_dt(solver::FluidSolver{Eq}, lev::Int)::Float64 where {Eq}
     active = solver.grid.active_dirs
     nv = Val(nvar(Eq))
     phys = solver.phys
+    use_active_mask = solver.solver_cfg.use_active_cell_mask
 
     max_local = if !solver.solver_cfg.use_threading || Threads.nthreads() <= 1
-        _level_dt_serial(solver, u_mf, cs_mf, plo, dx, inv_dx, active, phys, nv)
+        _level_dt_serial(solver, u_mf, cs_mf, plo, dx, inv_dx, active, phys, nv, use_active_mask)
     else
-        _level_dt_threaded(solver, u_mf, cs_mf, plo, dx, inv_dx, active, phys, nv)
+        _level_dt_threaded(solver, u_mf, cs_mf, plo, dx, inv_dx, active, phys, nv, use_active_mask)
     end
     max_rate = AMReX.parallel_reduce_max_real(max_local)
     return max_rate > 0.0 ? (solver.solver_cfg.cfl / max_rate) : 1.0e30

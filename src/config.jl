@@ -129,6 +129,7 @@ Base.@kwdef struct SolverConfig
     use_fofc::Bool = false
     use_threading::Bool = true
     use_ct::Bool = false
+    use_active_cell_mask::Bool = false
     # Semi-implicit & Implicit options (Phase 3)
     use_semi_implicit::Bool = false
     semi_impl_solver::Symbol = :gmres
