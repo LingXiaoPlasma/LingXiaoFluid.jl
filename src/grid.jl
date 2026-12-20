@@ -95,6 +95,7 @@ end
 
 @inline LingXiaoBase.is_fake_1d(g::FluidGrid) = g.is_fake_1d
 @inline LingXiaoBase.is_fake_2d(g::FluidGrid) = g.is_fake_2d
+@inline LingXiaoBase.ndim_spatial(g::FluidGrid) = g.ndim
 
 function allocate_cell_mf(
         g::FluidGrid, lev::Integer, ncomp::Integer,

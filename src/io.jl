@@ -355,12 +355,18 @@ function save_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString)::String 
 end
 
 """
-    load_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString) -> solver
+    load_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString; restore_hierarchy = true) -> solver
 
 Restore `solver` hierarchy, MultiFab states, ghost cells, and time metadata from a checkpoint
 written by [`save_checkpoint!`](@ref). Supports restarting on a different MPI rank count.
+Set `restore_hierarchy = false` when loading a secondary solver on an already-restored
+shared `AMReX.AmrCore`.
 """
-function load_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString) where {Eq}
+function load_checkpoint!(
+        solver::FluidSolver{Eq},
+        dir::AbstractString;
+        restore_hierarchy::Bool = true,
+    ) where {Eq}
     d = String(dir)
     hdr = joinpath(d, "Header")
     isfile(hdr) || throw(ArgumentError("Checkpoint header not found: $hdr"))
@@ -377,7 +383,7 @@ function load_checkpoint!(solver::FluidSolver{Eq}, dir::AbstractString) where {E
     got_eq = get(meta, "eq_name", "")
     got_eq == expected_eq || throw(ArgumentError("Checkpoint eq_name=$got_eq does not match $expected_eq"))
 
-    nlev = LingXiaoIO.restore_amr_hierarchy!(solver.grid.amr, d)
+    nlev = restore_hierarchy ? LingXiaoIO.restore_amr_hierarchy!(solver.grid.amr, d) : n_levels(solver.grid)
     expected_nlev = parse(Int, meta["n_levels"])
     nlev == expected_nlev || throw(ArgumentError("Restored n_levels=$nlev does not match Header n_levels=$expected_nlev"))
 
