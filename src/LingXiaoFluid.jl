@@ -16,8 +16,8 @@ using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractTimedObject, Ab
     Bit, BoxShape, LingXiaoBase, MhdUnits, NormalizedUnits, PlanetaryMhdUnits, QUANTITY_KINDS,
     ShellShape, SphereShape, cell_volume, contains_point, inv_cell_volume,
     mark_region_bits!, register_refine_shape!, step!, to_code, to_physical
-import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, rebuild_status_masks!,
-    update_cell_status!
+import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, reallocate_fields!,
+    rebuild_status_masks!, update_cell_status!
 using LingXiaoIO: LingXiaoIO
 using MagnetostaticsCore: AbstractMagneticField
 using PrecompileTools: @setup_workload, @compile_workload
@@ -55,6 +55,7 @@ include("exosphere.jl")
 include("gpu_hooks.jl")
 
 export Bit
+export snapshot_for_regrid, reallocate_and_restore_after_regrid!, reallocate_fields!
 export OuterBCType, BC_PERIODIC, BC_FLOAT, BC_FIXED, BC_VARY, BC_REFLECT, BC_INFLOW
 export LimiterType, LIMITER_FIRST_ORDER, LIMITER_MINMOD, LIMITER_MC, LIMITER_MC3
 export LIMITER_WENO3, LIMITER_WENOZ5, LIMITER_PPM
