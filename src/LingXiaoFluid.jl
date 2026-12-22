@@ -95,7 +95,7 @@ export AbstractResistivityModel, UniformResistivity, SpitzerResistivity, Anomalo
 export FiveMomentPhysics, SixMomentPhysics, TenMomentPhysics
 export nface_comp, icmax, has_b0, eval_b0, cons_to_prim, prim_to_cons_state
 export fast_speed, physical_flux, face_flux, update_cell, after_step_cell
-export correct_electron_fluid!, is_spd_pressure, rotate_pressure_tensor
+export correct_electron_fluid!, is_spd_pressure, rotate_pressure_tensor, glm_hyp_e_decay
 
 export apply_outer_bc!, apply_body_bc!
 export AbstractInitialCondition, ScalarAdvectionIC, ShockTubeIC, AlfvenWaveIC

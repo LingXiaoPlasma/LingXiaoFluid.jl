@@ -108,6 +108,30 @@ end
 end
 
 """
+    glm_hyp_e_decay(q_over_m, rho_ref; safety = 1.0) -> Float64
+
+Return the critical GLM electric-field divergence-cleaning damping parameter
+`hyp_e_decay = safety * sqrt(sum_f (q/m)_f^2 * rho_ref[f])` (inverse plasma skin depth
+`1 / d_p`, dominated by the electron skin depth `1 / d_e`) for symmetric GLM-Maxwell
+multi-fluid solvers (`FiveMomentPhysics`, `SixMomentPhysics`, `TenMomentPhysics`).
+
+Because the GLM `HypE` wave (`ω = ±k c`) intersects the Langmuir plasma oscillation
+(`ω = ±ω_pe`) at `k = 1 / d_e`, setting `hyp_e_decay ≪ 1 / d_e` leaves a weakly damped
+discrete Krein resonance that can grow when fluid and Maxwell fluxes have different
+numerical dissipation. Setting `hyp_e_decay ≥ 1 / d_e` gives `ν_E = c * hyp_e_decay ≥ ω_pe`,
+critically damping the resonance while keeping `HypE` and `ρ_q` small.
+"""
+@inline function glm_hyp_e_decay(q_over_m, rho_ref; safety::Real = 1.0)::Float64
+    inv_dp2 = 0.0
+    @inbounds for f in eachindex(q_over_m, rho_ref)
+        qm = Float64(q_over_m[f])
+        rf = Float64(rho_ref[f])
+        rf > 0.0 && (inv_dp2 += qm * qm * rf)
+    end
+    return Float64(safety) * sqrt(inv_dp2)
+end
+
+"""
     _solve_lorentz_e_system(bx, by, bz, q_over_m, rho_f, rhs_mx, rhs_my, rhs_mz, rhs_ex, rhs_ey, rhs_ez, bdt, c_light2)
 
 Exact analytical block-Schur-complement solver for the `(3NF + 3) × (3NF + 3)` point-implicit

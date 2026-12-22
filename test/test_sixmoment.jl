@@ -631,4 +631,116 @@
         @test isapprox(un10[iHypB(Eq10)], exp(-dt * c_light * 0.2); rtol = 1.0e-13)
         @test isapprox(un10[iHypE(Eq10)], exp(-dt * c_light * 20.0); rtol = 1.0e-13)
     end
+
+    @testset "GLM HypE-Langmuir Resonance Stability (1D Force-Free Sheet)" begin
+        mi_me = 25.0
+        rho_e_fac = 1.0 / mi_me
+        he_crit = glm_hyp_e_decay((1.0, -mi_me), (1.0, rho_e_fac))
+        @test isapprox(he_crit, sqrt(26.0); rtol = 1.0e-14)
+        @test isapprox(glm_hyp_e_decay((1.0, -mi_me), (1.0, rho_e_fac); safety = 1.5), 1.5 * sqrt(26.0); rtol = 1.0e-14)
+
+        nx, ny = 4, 64
+        Lx, Ly = 0.625, 10.0
+        dx = Lx / nx
+        c_light = 16.67
+        Bg = 0.3
+        beta_i = 0.5
+        beta_e = 0.1
+        p_i = 0.5 * beta_i
+        p_e = 0.5 * beta_e
+        t_end = 5.0
+
+        gcfg = GridConfig(
+            n_cells = (nx, ny, 1),
+            prob_lo = (-0.5 * Lx, -0.5 * Ly, -0.5 * dx),
+            prob_hi = (0.5 * Lx, 0.5 * Ly, 0.5 * dx),
+            is_periodic = (true, false, true),
+            n_ghost = 3,
+        )
+        grid = FluidGrid(gcfg)
+        bc_cfg = BCConfig(ylo = BC_REFLECT, yhi = BC_REFLECT)
+        scfg = SolverConfig(
+            n_order = 2, flux = FLUX_LINDE, limiter = LIMITER_WENOZ5,
+            n_stage = 2, is_half_step = true, cfl = 0.30, use_fofc = true,
+        )
+
+        for Eq in (FiveMomentEq{2}, TenMomentEq{2})
+            phys = Eq === FiveMomentEq{2} ?
+                FiveMomentPhysics(
+                    Eq; gamma = 5.0 / 3.0, q_over_m = (1.0, -mi_me),
+                    c_light = c_light, hyp_decay = 0.2, hyp_e_decay = he_crit,
+                    beta_point_impl = 0.5,
+                ) :
+                TenMomentPhysics(
+                    Eq; q_over_m = (1.0, -mi_me),
+                    c_light = c_light, hyp_decay = 0.2, hyp_e_decay = he_crit,
+                    beta_point_impl = 0.5, k0 = (1.0, 5.0),
+                )
+            solver = FluidSolver(grid, phys; solver_cfg = scfg, bc_cfg = bc_cfg)
+            init_state!(
+                solver, (x, y, z) -> begin
+                    sech_y = abs(y) > 40.0 ? 0.0 : inv(cosh(y))
+                    sech2 = sech_y * sech_y
+                    tanh_y = tanh(y)
+                    bx = tanh_y
+                    bz = sqrt(Bg * Bg + sech2)
+                    uxe = sech2 * tanh_y / bz
+                    uze = sech2
+                    if Eq === FiveMomentEq{2}
+                        return SVector{18, Float64}(
+                            1.0, 0.0, 0.0, 0.0, p_i,
+                            rho_e_fac, uxe, 0.0, uze, p_e,
+                            bx, 0.0, bz, 0.0, 0.0, 0.0, 0.0, 0.0,
+                        )
+                    else
+                        return SVector{28, Float64}(
+                            1.0, 0.0, 0.0, 0.0, p_i, 0.0, 0.0, p_i, 0.0, p_i,
+                            rho_e_fac, uxe, 0.0, uze, p_e, 0.0, 0.0, p_e, 0.0, p_e,
+                            bx, 0.0, bz, 0.0, 0.0, 0.0, 0.0, 0.0,
+                        )
+                    end
+                end,
+            )
+            e0 = compute_totals(solver).total_energy
+            while solver.time < t_end - 1.0e-12 && solver.step < 50000
+                step!(solver; dt = min(solver.dt, t_end - solver.time))
+            end
+            ef = compute_totals(solver).total_energy
+            @test abs(ef - e0) / e0 < 2.0e-3
+
+            max_he = 0.0
+            max_rq = 0.0
+            min_rho = Inf
+            min_p = Inf
+            all_finite = true
+            AMReX.each_fab(solver.state_new[1]; tiling = false) do _, vbx, arr
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    ri = arr[i, j, k, iFluidRho(Eq, 1)]
+                    re = arr[i, j, k, iFluidRho(Eq, 2)]
+                    he = arr[i, j, k, iHypE(Eq)]
+                    if Eq === FiveMomentEq{2}
+                        pf = min(arr[i, j, k, iFluidP(Eq, 1)], arr[i, j, k, iFluidP(Eq, 2)])
+                    else
+                        pf = min(
+                            arr[i, j, k, iFluidPxx(Eq, 1)], arr[i, j, k, iFluidPyy(Eq, 1)], arr[i, j, k, iFluidPzz(Eq, 1)],
+                            arr[i, j, k, iFluidPxx(Eq, 2)], arr[i, j, k, iFluidPyy(Eq, 2)], arr[i, j, k, iFluidPzz(Eq, 2)],
+                        )
+                    end
+                    if !(isfinite(ri) && isfinite(re) && isfinite(he) && isfinite(pf))
+                        all_finite = false
+                    end
+                    min_rho = min(min_rho, ri, re)
+                    min_p = min(min_p, pf)
+                    max_he = max(max_he, abs(he))
+                    max_rq = max(max_rq, abs(ri - mi_me * re))
+                end
+            end
+            @test all_finite
+            @test min_rho > 0.0
+            @test min_p > 0.0
+            @test max_he < 1.0e-2
+            @test max_rq < 1.0e-2
+        end
+    end
 end

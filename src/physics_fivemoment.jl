@@ -5,7 +5,8 @@
 
 Two-fluid (ion + electron, `NF=2`) or `NF`-fluid five-moment plasma coupled to Maxwell's
 equations (`Bx, By, Bz, Ex, Ey, Ez, HypB, HypE`) with exact point-implicit Lorentz/current
-coupling per cell.
+coupling per cell. `hyp_e_decay` can be set independently of `hyp_decay` (see
+[`glm_hyp_e_decay`](@ref) to critically damp the `HypE`–Langmuir resonance at `k = 1 / d_e`).
 """
 struct FiveMomentPhysics{
         NF, NV, UseB0,

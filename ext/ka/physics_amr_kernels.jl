@@ -12,8 +12,10 @@
         phys::LF.MhdPhysics{Eq, NV, UseB0, BF, RM, FT},
         @Const(add_hall::Bool),
         @Const(add_resist::Bool),
+        lim::Lim,
+        @Const(lim_beta::FT),
         ::Val{Dir},
-    ) where {FT <: AbstractFloat, Eq, NV, UseB0, BF, RM, Dir}
+    ) where {FT <: AbstractFloat, Eq, NV, UseB0, BF, RM, Dir, Lim <: LF.AbstractLimiter}
     tx, ty, zf = @index(Global, NTuple)
     fab_idx = (zf - 1) ÷ max_nz + 1
     tz = (zf - 1) % max_nz + 1
@@ -49,8 +51,6 @@
         iy_n = ax2 ? (Dir == 2 ? inv_dx[2] : qtr * inv_dx[2]) : z0
         iz_n = ax3 ? (Dir == 3 ? inv_dx[3] : qtr * inv_dx[3]) : z0
         pi_inv_dx_d = FT(pi) * inv_dx[Dir]
-        mc_lim = LF.McLimiter()
-        mc_beta = FT(1.5)
 
         iL = i - di1; jL = j - di2; kL = k - di3
         rho_f = max(tiny, half * (@inbounds(u_arr[iL, jL, kL, irho]) + @inbounds(u_arr[i, j, k, irho])))
@@ -122,22 +122,22 @@
 
         dfbx = z0; dfby = z0; dfbz = z0
         if Dir == 1
-            by_wL, by_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i - 2, j, k, iby]), b1yL, b1yR, @inbounds(u_arr[i + 1, j, k, iby]), mc_beta) : (z0, z0)
-            bz_wL, bz_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i - 2, j, k, ibz]), b1zL, b1zR, @inbounds(u_arr[i + 1, j, k, ibz]), mc_beta) : (z0, z0)
+            by_wL, by_wR = cw > z0 ? LF._hall_reconstruct(lim, u_arr, i, j, k, iby, Val(1), lim_beta) : (z0, z0)
+            bz_wL, bz_wR = cw > z0 ? LF._hall_reconstruct(lim, u_arr, i, j, k, ibz, Val(1), lim_beta) : (z0, z0)
             dfby = -Ez - half * cw * (by_wR - by_wL)
             dfbz = Ey - half * cw * (bz_wR - bz_wL)
             @inbounds f_arr[i, j, k, iby] += dfby
             @inbounds f_arr[i, j, k, ibz] += dfbz
         elseif Dir == 2
-            bx_wL, bx_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j - 2, k, ibx]), b1xL, b1xR, @inbounds(u_arr[i, j + 1, k, ibx]), mc_beta) : (z0, z0)
-            bz_wL, bz_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j - 2, k, ibz]), b1zL, b1zR, @inbounds(u_arr[i, j + 1, k, ibz]), mc_beta) : (z0, z0)
+            bx_wL, bx_wR = cw > z0 ? LF._hall_reconstruct(lim, u_arr, i, j, k, ibx, Val(2), lim_beta) : (z0, z0)
+            bz_wL, bz_wR = cw > z0 ? LF._hall_reconstruct(lim, u_arr, i, j, k, ibz, Val(2), lim_beta) : (z0, z0)
             dfbx = Ez - half * cw * (bx_wR - bx_wL)
             dfbz = -Ex - half * cw * (bz_wR - bz_wL)
             @inbounds f_arr[i, j, k, ibx] += dfbx
             @inbounds f_arr[i, j, k, ibz] += dfbz
         else
-            bx_wL, bx_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j, k - 2, ibx]), b1xL, b1xR, @inbounds(u_arr[i, j, k + 1, ibx]), mc_beta) : (z0, z0)
-            by_wL, by_wR = cw > z0 ? LF.reconstruct(mc_lim, @inbounds(u_arr[i, j, k - 2, iby]), b1yL, b1yR, @inbounds(u_arr[i, j, k + 1, iby]), mc_beta) : (z0, z0)
+            bx_wL, bx_wR = cw > z0 ? LF._hall_reconstruct(lim, u_arr, i, j, k, ibx, Val(3), lim_beta) : (z0, z0)
+            by_wL, by_wR = cw > z0 ? LF._hall_reconstruct(lim, u_arr, i, j, k, iby, Val(3), lim_beta) : (z0, z0)
             dfbx = -Ey - half * cw * (bx_wR - bx_wL)
             dfby = Ex - half * cw * (by_wR - by_wL)
             @inbounds f_arr[i, j, k, ibx] += dfbx
@@ -155,8 +155,8 @@ end
 
 function _launch_hall_dir!(
         backend, f_desc, u_desc, b0_entries,
-        plo, dx, inv_dx, active, phys, add_hall, add_resist, vdir::Val{Dir},
-    )::Nothing where {Dir}
+        plo, dx, inv_dx, active, phys, add_hall, add_resist, lim::Lim, lim_beta::FT, vdir::Val{Dir},
+    )::Nothing where {Dir, Lim <: LF.AbstractLimiter, FT <: AbstractFloat}
     n_fabs = f_desc.n_fabs
     n_fabs == 0 && return nothing
     mx, my, mz = Int.(f_desc.max_valid_dims)
@@ -165,20 +165,19 @@ function _launch_hall_dir!(
     wg = _choose_wg(mx, my, mzf; max_threads = 128)
     _hall_resist_dir_kernel!(backend)(
         f_desc.entries, u_desc.entries, b0_entries,
-        mz, plo, dx, inv_dx, active, phys, add_hall, add_resist, vdir;
+        mz, plo, dx, inv_dx, active, phys, add_hall, add_resist, lim, lim_beta, vdir;
         ndrange = (mx, my, mzf), workgroupsize = wg,
     )
     return nothing
 end
 
-function LF._gpu_add_hall_resistive_fluxes_level!(solver::LF.FluidSolver, lev::Int)::Nothing
+function _gpu_add_hall_resistive_fluxes_typed!(
+        solver::LF.FluidSolver, lev::Int, add_hall::Bool, add_resist::Bool,
+        lim::Lim, lim_beta::FT,
+    )::Nothing where {Lim <: LF.AbstractLimiter, FT <: AbstractFloat}
     cache = _get_gpu_cache(solver)
     l = lev + 1
     phys = solver.phys
-    add_hall = phys.use_hall
-    add_resist = !solver.solver_cfg.use_semi_implicit && LF.has_resistivity(phys.resistivity_model)
-    (add_hall || add_resist) || return nothing
-
     u_desc = cache.u_new[l]
     flx_descs = cache.fluxes[l]
     plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
@@ -192,10 +191,36 @@ function LF._gpu_add_hall_resistive_fluxes_level!(solver::LF.FluidSolver, lev::I
         b0_entries = tab_b0 ? cache.b0_face_descs[l][d].entries : nothing
         _launch_hall_dir!(
             cache.backend, flx_descs[d], u_desc, b0_entries,
-            plo, dx, inv_dx, active, cache.phys_dev, add_hall, add_resist, vdir,
+            plo, dx, inv_dx, active, cache.phys_dev, add_hall, add_resist, lim, lim_beta, vdir,
         )
     end
     return nothing
+end
+
+function LF._gpu_add_hall_resistive_fluxes_level!(solver::LF.FluidSolver, lev::Int)::Nothing
+    phys = solver.phys
+    add_hall = phys.use_hall
+    add_resist = !solver.solver_cfg.use_semi_implicit && LF.has_resistivity(phys.resistivity_model)
+    (add_hall || add_resist) || return nothing
+
+    lim = solver.limiter
+    lim_beta = _AMREX_FT(solver.solver_cfg.limiter_beta)
+    if lim isa LF.FirstOrderLimiter
+        return _gpu_add_hall_resistive_fluxes_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa LF.MinmodLimiter
+        return _gpu_add_hall_resistive_fluxes_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa LF.McLimiter
+        return _gpu_add_hall_resistive_fluxes_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa LF.Mc3Limiter
+        return _gpu_add_hall_resistive_fluxes_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa LF.Weno3Limiter
+        return _gpu_add_hall_resistive_fluxes_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa LF.WenoZ5Limiter
+        return _gpu_add_hall_resistive_fluxes_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa LF.PpmLimiter
+        return _gpu_add_hall_resistive_fluxes_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    end
+    return _gpu_add_hall_resistive_fluxes_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
 end
 
 @kernel function _correct_electron_fluid_kernel!(

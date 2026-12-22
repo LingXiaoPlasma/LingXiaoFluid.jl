@@ -14,6 +14,9 @@ BATS-R-US `SixMoment`:
 - Exact point-implicit `(3NF + 3)×(3NF + 3)` Lorentz + displacement-current solve per cell
 - Post-step `fix_anisotropy` relaxation: global relaxation plus firehose, mirror, and
   ion-cyclotron kinetic instability bounds (constant or growth-rate-based gyrofrequency `τ`)
+
+`hyp_e_decay` can be set independently of `hyp_decay` (see [`glm_hyp_e_decay`](@ref) to
+critically damp the `HypE`–Langmuir resonance at `k = 1 / d_e`).
 """
 struct SixMomentPhysics{
         NF, NV, UseB0,

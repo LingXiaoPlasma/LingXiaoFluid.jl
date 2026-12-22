@@ -20,13 +20,70 @@ end
     )
 end
 
+@inline function _hall_reconstruct(
+        lim::Union{WenoZ5Limiter, PpmLimiter}, u_arr,
+        i::Int, j::Int, k::Int, comp::Int, ::Val{Dir}, beta::T,
+    )::Tuple{T, T} where {Dir, T <: AbstractFloat}
+    @inbounds if Dir == 1
+        return reconstruct(
+            lim,
+            u_arr[i - 3, j, k, comp], u_arr[i - 2, j, k, comp], u_arr[i - 1, j, k, comp],
+            u_arr[i, j, k, comp], u_arr[i + 1, j, k, comp], u_arr[i + 2, j, k, comp],
+            beta,
+        )
+    elseif Dir == 2
+        return reconstruct(
+            lim,
+            u_arr[i, j - 3, k, comp], u_arr[i, j - 2, k, comp], u_arr[i, j - 1, k, comp],
+            u_arr[i, j, k, comp], u_arr[i, j + 1, k, comp], u_arr[i, j + 2, k, comp],
+            beta,
+        )
+    else
+        return reconstruct(
+            lim,
+            u_arr[i, j, k - 3, comp], u_arr[i, j, k - 2, comp], u_arr[i, j, k - 1, comp],
+            u_arr[i, j, k, comp], u_arr[i, j, k + 1, comp], u_arr[i, j, k + 2, comp],
+            beta,
+        )
+    end
+end
+
+@inline function _hall_reconstruct(
+        lim::AbstractLimiter, u_arr,
+        i::Int, j::Int, k::Int, comp::Int, ::Val{Dir}, beta::T,
+    )::Tuple{T, T} where {Dir, T <: AbstractFloat}
+    @inbounds if Dir == 1
+        return reconstruct(
+            lim,
+            u_arr[i - 2, j, k, comp], u_arr[i - 1, j, k, comp],
+            u_arr[i, j, k, comp], u_arr[i + 1, j, k, comp],
+            beta,
+        )
+    elseif Dir == 2
+        return reconstruct(
+            lim,
+            u_arr[i, j - 2, k, comp], u_arr[i, j - 1, k, comp],
+            u_arr[i, j, k, comp], u_arr[i, j + 1, k, comp],
+            beta,
+        )
+    else
+        return reconstruct(
+            lim,
+            u_arr[i, j, k - 2, comp], u_arr[i, j, k - 1, comp],
+            u_arr[i, j, k, comp], u_arr[i, j, k + 1, comp],
+            beta,
+        )
+    end
+end
+
 function _add_hall_resist_dir_fab!(
         f_arr, u_arr,
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         active::NTuple{3, Bool}, ::Val{Dir}, phys::MhdPhysics{Eq, NV, UseB0, BF, RM},
         add_hall::Bool, add_resist::Bool,
-    ) where {Dir, Eq, NV, UseB0, BF, RM}
+        lim::Lim, lim_beta::Float64,
+    ) where {Dir, Eq, NV, UseB0, BF, RM, Lim <: AbstractLimiter}
     ax1, ax2, ax3 = active
     irho = iRho(Eq)
     ibx = iBx(Eq); iby = iBy(Eq); ibz = iBz(Eq)
@@ -45,8 +102,6 @@ function _add_hall_resist_dir_fab!(
     iy_n = ax2 ? (Dir == 2 ? inv_dx[2] : 0.25 * inv_dx[2]) : 0.0
     iz_n = ax3 ? (Dir == 3 ? inv_dx[3] : 0.25 * inv_dx[3]) : 0.0
     pi_inv_dx_d = π * inv_dx[Dir]
-    mc_lim = McLimiter()
-    mc_beta = 1.5
 
     @inbounds for k in rz, j in ry, i in rx
         iL = i - di1; jL = j - di2; kL = k - di3
@@ -118,22 +173,22 @@ function _add_hall_resist_dir_fab!(
 
         dfbx = 0.0; dfby = 0.0; dfbz = 0.0
         if Dir == 1
-            by_wL, by_wR = cw > 0.0 ? reconstruct(mc_lim, u_arr[i - 2, j, k, iby], b1yL, b1yR, u_arr[i + 1, j, k, iby], mc_beta) : (0.0, 0.0)
-            bz_wL, bz_wR = cw > 0.0 ? reconstruct(mc_lim, u_arr[i - 2, j, k, ibz], b1zL, b1zR, u_arr[i + 1, j, k, ibz], mc_beta) : (0.0, 0.0)
+            by_wL, by_wR = cw > 0.0 ? _hall_reconstruct(lim, u_arr, i, j, k, iby, Val(1), lim_beta) : (0.0, 0.0)
+            bz_wL, bz_wR = cw > 0.0 ? _hall_reconstruct(lim, u_arr, i, j, k, ibz, Val(1), lim_beta) : (0.0, 0.0)
             dfby = -Ez - 0.5 * cw * (by_wR - by_wL)
             dfbz = Ey - 0.5 * cw * (bz_wR - bz_wL)
             f_arr[i, j, k, iby] += dfby
             f_arr[i, j, k, ibz] += dfbz
         elseif Dir == 2
-            bx_wL, bx_wR = cw > 0.0 ? reconstruct(mc_lim, u_arr[i, j - 2, k, ibx], b1xL, b1xR, u_arr[i, j + 1, k, ibx], mc_beta) : (0.0, 0.0)
-            bz_wL, bz_wR = cw > 0.0 ? reconstruct(mc_lim, u_arr[i, j - 2, k, ibz], b1zL, b1zR, u_arr[i, j + 1, k, ibz], mc_beta) : (0.0, 0.0)
+            bx_wL, bx_wR = cw > 0.0 ? _hall_reconstruct(lim, u_arr, i, j, k, ibx, Val(2), lim_beta) : (0.0, 0.0)
+            bz_wL, bz_wR = cw > 0.0 ? _hall_reconstruct(lim, u_arr, i, j, k, ibz, Val(2), lim_beta) : (0.0, 0.0)
             dfbx = Ez - 0.5 * cw * (bx_wR - bx_wL)
             dfbz = -Ex - 0.5 * cw * (bz_wR - bz_wL)
             f_arr[i, j, k, ibx] += dfbx
             f_arr[i, j, k, ibz] += dfbz
         else
-            bx_wL, bx_wR = cw > 0.0 ? reconstruct(mc_lim, u_arr[i, j, k - 2, ibx], b1xL, b1xR, u_arr[i, j, k + 1, ibx], mc_beta) : (0.0, 0.0)
-            by_wL, by_wR = cw > 0.0 ? reconstruct(mc_lim, u_arr[i, j, k - 2, iby], b1yL, b1yR, u_arr[i, j, k + 1, iby], mc_beta) : (0.0, 0.0)
+            bx_wL, bx_wR = cw > 0.0 ? _hall_reconstruct(lim, u_arr, i, j, k, ibx, Val(3), lim_beta) : (0.0, 0.0)
+            by_wL, by_wR = cw > 0.0 ? _hall_reconstruct(lim, u_arr, i, j, k, iby, Val(3), lim_beta) : (0.0, 0.0)
             dfbx = -Ey - 0.5 * cw * (bx_wR - bx_wL)
             dfby = Ex - 0.5 * cw * (by_wR - by_wL)
             f_arr[i, j, k, ibx] += dfbx
@@ -161,15 +216,34 @@ flux) onto computed face fluxes on AMR level `lev`.
         solver::FluidSolver, u_mf, f_mf,
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         active::NTuple{3, Bool}, ::Val{Dir}, phys, add_hall::Bool, add_resist::Bool,
-    )::Nothing where {Dir}
+        lim::Lim, lim_beta::Float64,
+    )::Nothing where {Dir, Lim <: AbstractLimiter}
     _each_fab(f_mf, solver.solver_cfg.use_threading, solver._tile_buf; allow_tiling = false) do mfi, vbx, f_arr
         rx, ry, rz = AMReX.bounds(vbx)
         u_arr = AMReX.array4(u_mf, mfi)
         _add_hall_resist_dir_fab!(
             f_arr, u_arr, rx, ry, rz, plo, dx, inv_dx, active, Val(Dir),
-            phys, add_hall, add_resist,
+            phys, add_hall, add_resist, lim, lim_beta,
         )
     end
+    return nothing
+end
+
+@inline function _add_hall_resist_level_typed!(
+        solver::FluidSolver{Eq}, lev::Int, add_hall::Bool, add_resist::Bool,
+        lim::Lim, lim_beta::Float64,
+    )::Nothing where {Eq <: AbstractSingleFluidMhd, Lim <: AbstractLimiter}
+    phys = solver.phys
+    u_mf = solver.state_new[lev + 1]
+    plo = AMReX.prob_lo(solver.grid, lev)
+    dx = AMReX.cell_size(solver.grid, lev)
+    inv_dx = AMReX.inv_cell_size(solver.grid, lev)
+    active = solver.grid.active_dirs
+    fx_mf, fy_mf, fz_mf = solver.fluxes[lev + 1]
+
+    active[1] && _add_hall_resist_dir_level!(solver, u_mf, fx_mf, plo, dx, inv_dx, active, Val(1), phys, add_hall, add_resist, lim, lim_beta)
+    active[2] && _add_hall_resist_dir_level!(solver, u_mf, fy_mf, plo, dx, inv_dx, active, Val(2), phys, add_hall, add_resist, lim, lim_beta)
+    active[3] && _add_hall_resist_dir_level!(solver, u_mf, fz_mf, plo, dx, inv_dx, active, Val(3), phys, add_hall, add_resist, lim, lim_beta)
     return nothing
 end
 
@@ -184,15 +258,22 @@ function add_hall_resistive_fluxes_level!(
         return _gpu_add_hall_resistive_fluxes_level!(solver, lev)
     end
 
-    u_mf = solver.state_new[lev + 1]
-    plo = AMReX.prob_lo(solver.grid, lev)
-    dx = AMReX.cell_size(solver.grid, lev)
-    inv_dx = AMReX.inv_cell_size(solver.grid, lev)
-    active = solver.grid.active_dirs
-    fx_mf, fy_mf, fz_mf = solver.fluxes[lev + 1]
-
-    active[1] && _add_hall_resist_dir_level!(solver, u_mf, fx_mf, plo, dx, inv_dx, active, Val(1), phys, add_hall, add_resist)
-    active[2] && _add_hall_resist_dir_level!(solver, u_mf, fy_mf, plo, dx, inv_dx, active, Val(2), phys, add_hall, add_resist)
-    active[3] && _add_hall_resist_dir_level!(solver, u_mf, fz_mf, plo, dx, inv_dx, active, Val(3), phys, add_hall, add_resist)
-    return nothing
+    lim = solver.limiter
+    lim_beta = solver.solver_cfg.limiter_beta
+    if lim isa FirstOrderLimiter
+        return _add_hall_resist_level_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa MinmodLimiter
+        return _add_hall_resist_level_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa McLimiter
+        return _add_hall_resist_level_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa Mc3Limiter
+        return _add_hall_resist_level_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa Weno3Limiter
+        return _add_hall_resist_level_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa WenoZ5Limiter
+        return _add_hall_resist_level_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    elseif lim isa PpmLimiter
+        return _add_hall_resist_level_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
+    end
+    return _add_hall_resist_level_typed!(solver, lev, add_hall, add_resist, lim, lim_beta)
 end

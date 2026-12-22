@@ -15,6 +15,9 @@ pressure tensor `P = (Pxx, Pxy, Pxz, Pyy, Pyz, Pzz)` per fluid coupled to Maxwel
   preserving symmetry, eigenvalues, trace, and SPD realizability for arbitrary `Ω_c Δt`
 - Gkeyll local `k0` Hammett-Perkins relaxation closure `∂_m q_ijm = |k0| v_th (P_ij - p δ_ij)`
   plus optional collisional isotropization `nu_iso` solved analytically via exact exponential decay
+
+`hyp_e_decay` can be set independently of `hyp_decay` (see [`glm_hyp_e_decay`](@ref) to
+critically damp the `HypE`–Langmuir resonance at `k = 1 / d_e`).
 """
 struct TenMomentPhysics{
         NF, NV, UseB0,

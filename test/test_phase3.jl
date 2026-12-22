@@ -287,6 +287,52 @@ using Krylov
         @test omega_num > k_w * bx0 / sqrt(rho0) # strictly faster than ideal Alfven frequency
         @test isapprox(omega_num, omega_exact; rtol = 0.05)
 
+        # 1b. Hall whistler dissipation honors solver.limiter (WENOZ5 preserves force-free Jz peak vs MC3)
+        let nx = 4, ny = 64, Lx = 0.625, Ly = 10.0, Bg = 0.3
+            dx = Lx / nx; dy = Ly / ny
+            phys_ff = MhdPhysics(MhdHypPeEq; gamma = 5.0 / 3.0, speed_hyp = 4.0, use_hall = true, hall_factor = 1.0)
+            bc_ff = BCConfig(ylo = BC_REFLECT, yhi = BC_REFLECT)
+            init_ff = (x, y, z) -> begin
+                sech = abs(y) > 40.0 ? 0.0 : inv(cosh(y))
+                SVector{10, Float64}(1.0, 0.0, 0.0, 0.0, tanh(y), 0.0, sqrt(Bg * Bg + sech * sech), 0.0, 0.05, 0.25)
+            end
+            function _run_1d_hall_ff(lim, ng)
+                g_ff = FluidGrid(
+                    GridConfig(
+                        n_cells = (nx, ny, 1),
+                        prob_lo = (-0.5 * Lx, -0.5 * Ly, -0.5 * dx),
+                        prob_hi = (0.5 * Lx, 0.5 * Ly, 0.5 * dx),
+                        is_periodic = (true, false, true),
+                        n_ghost = ng,
+                    )
+                )
+                scfg_ff = SolverConfig(
+                    n_order = 2, flux = FLUX_HLLD, limiter = lim,
+                    n_stage = 2, is_half_step = true, cfl = 0.35, use_fofc = true,
+                )
+                s_ff = FluidSolver(g_ff, phys_ff; solver_cfg = scfg_ff, bc_cfg = bc_ff)
+                init_state!(s_ff, init_ff)
+                e0 = compute_totals(s_ff).total_energy
+                run!(s_ff; t_end = 2.0)
+                ef = compute_totals(s_ff).total_energy
+                bx = zeros(nx, ny)
+                AMReX.each_fab(s_ff.state_new[1]; tiling = false) do _, vbx, arr
+                    rx, ry, _ = AMReX.bounds(vbx)
+                    for j in ry, i in rx
+                        bx[i + 1, j + 1] = arr[i, j, 0, iBx(MhdHypPeEq)]
+                    end
+                end
+                max_jz = maximum(abs((bx[i, j + 1] - bx[i, j - 1]) / (2.0 * dy)) for j in 2:(ny - 1), i in 1:nx)
+                return max_jz, abs(ef - e0) / e0
+            end
+            jz_mc3, dr_mc3 = _run_1d_hall_ff(LIMITER_MC3, 2)
+            jz_w5, dr_w5 = _run_1d_hall_ff(LIMITER_WENOZ5, 3)
+            @test jz_w5 > 0.90
+            @test jz_w5 > jz_mc3
+            @test dr_w5 < 1.0e-3
+            @test dr_mc3 < 1.0e-2
+        end
+
         # 2. Resistivity models unit tests & explicit diffusive decay
         u_r = UniformResistivity(0.02)
         s_r = SpitzerResistivity(0.01, 0.1, 0.5)
