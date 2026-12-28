@@ -542,7 +542,7 @@ using Krylov
                 1.0
                 """,
             )
-            pc = read_param_in(pin)
+            pc = @test_logs (:warn, r"CflImpl") match_mode = :any read_param_in(pin)
             @test pc.grid_cfg.n_ghost == 3 # auto-adjusted for WenoZ5
             @test pc.grid_cfg.max_level == 2
             @test pc.solver_cfg.limiter == LIMITER_WENOZ5

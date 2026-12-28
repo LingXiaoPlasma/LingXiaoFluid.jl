@@ -249,7 +249,7 @@ function read_param_in(filename::AbstractString)::ParamConfig
     end
 
     use_impl = false; use_part = false; use_bdf2 = false; use_bilu = true
-    impl_coeff = 1.0; cfl_impl = 100.0
+    impl_coeff = 1.0
     if haskey(cmds, "#IMPLICIT") && !isempty(cmds["#IMPLICIT"])
         v = cmds["#IMPLICIT"]
         use_impl = _parse_bool_str(v[1])
@@ -257,7 +257,7 @@ function read_param_in(filename::AbstractString)::ParamConfig
         length(v) >= 3 && (use_bdf2 = _parse_bool_str(v[3]))
         length(v) >= 4 && (use_bilu = _parse_bool_str(v[4]))
         length(v) >= 5 && (impl_coeff = parse(Float64, v[5]))
-        length(v) >= 6 && (cfl_impl = parse(Float64, v[6]))
+        length(v) >= 6 && @warn "Ignoring CflImpl = $(v[6]) in #IMPLICIT: the time step is set by the CFL number of the explicit scheme"
     end
 
     # AMR settings & regions
@@ -304,7 +304,7 @@ function read_param_in(filename::AbstractString)::ParamConfig
         semi_impl_coeff = semi_coeff, semi_tol = semi_tol, semi_max_iter = semi_max_iter,
         use_implicit = use_impl, use_part_implicit = use_part,
         use_bdf2 = use_bdf2, use_bilu = use_bilu,
-        impl_coeff = impl_coeff, cfl_impl = cfl_impl,
+        impl_coeff = impl_coeff,
     )
     acfg = AmrConfig(
         regrid_interval = regrid_interval,
