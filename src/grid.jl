@@ -52,6 +52,7 @@ function FluidGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Ab
         is_periodic = cfg.is_periodic,
         max_grid_size = cfg.max_grid_size,
         blocking_factor = cfg.blocking_factor,
+        ref_ratio = cfg.ref_ratio,
         init = false,
     )
 
