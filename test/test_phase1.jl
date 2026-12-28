@@ -108,4 +108,22 @@
         end
         @test n_body > 0
     end
+
+    @testset "FluidGrid ref_ratio = 4" begin
+        cfg = GridConfig(n_cells = (16, 16, 1), max_level = 1, ref_ratio = 4)
+        grid = FluidGrid(cfg; refine_shapes = AbstractGeoShape[BoxShape((0.3, 0.3, -1.0), (0.7, 0.7, 2.0))])
+        @test n_levels(grid) == 2
+        @test AMReX.ref_ratio_tuple(grid, 0) == (4, 4, 1)
+        @test all(AMReX.cell_size(grid, 1)[1:2] .≈ AMReX.cell_size(grid, 0)[1:2] ./ 4)
+
+        # Subcycling and refluxing take the ratio from the grid
+        solver = FluidSolver(
+            grid, ScalarPhysics(; velocity = (1.0, 0.5, 0.0));
+            solver_cfg = SolverConfig(use_subcycling = true),
+        )
+        init_state!(solver, (x, y, z) -> 1.0 + 0.5 * sin(2π * x) * cos(2π * y))
+        mass0 = compute_totals(solver).mass
+        run!(solver; max_steps = 3)
+        @test compute_totals(solver).mass ≈ mass0 rtol = 1.0e-13
+    end
 end

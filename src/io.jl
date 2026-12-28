@@ -22,7 +22,7 @@ end
 
 function compute_totals(solver::FluidSolver{ScalarEq})
     if solver.grid.is_gpu
-        return _with_gpu_stream(() -> _gpu_compute_totals_scalar(solver), solver.grid; sync_on_exit = false)
+        return with_amrex_stream(() -> _gpu_compute_totals_scalar(solver), solver.grid; sync_on_exit = false)
     end
     mass_ref = Ref(0.0)
     for lev in 0:(n_levels(solver.grid) - 1)
@@ -83,7 +83,7 @@ end
 function compute_totals(solver::FluidSolver{Eq}) where {Eq <: AbstractSingleFluidMhd}
     fill_ghost_cells!(solver, solver.time)
     if solver.grid.is_gpu
-        return _with_gpu_stream(() -> _gpu_compute_totals_mhd(solver), solver.grid; sync_on_exit = false)
+        return with_amrex_stream(() -> _gpu_compute_totals_mhd(solver), solver.grid; sync_on_exit = false)
     end
     phys = solver.phys
     active = solver.grid.active_dirs
@@ -171,7 +171,7 @@ end
 function compute_totals(solver::FluidSolver{Eq}) where {Eq <: AbstractMomentMaxwellEq}
     fill_ghost_cells!(solver, solver.time)
     if solver.grid.is_gpu
-        return _with_gpu_stream(() -> _gpu_compute_totals_moment(solver), solver.grid; sync_on_exit = false)
+        return with_amrex_stream(() -> _gpu_compute_totals_moment(solver), solver.grid; sync_on_exit = false)
     end
     phys = solver.phys
     active = solver.grid.active_dirs
@@ -227,7 +227,7 @@ end
 
 function compute_totals(solver::FluidSolver{Eq}) where {Eq}
     if solver.grid.is_gpu
-        return _with_gpu_stream(() -> _gpu_compute_totals_generic(solver), solver.grid; sync_on_exit = false)
+        return with_amrex_stream(() -> _gpu_compute_totals_generic(solver), solver.grid; sync_on_exit = false)
     end
     mass_ref = Ref(0.0)
     for lev in 0:(n_levels(solver.grid) - 1)

@@ -459,6 +459,23 @@ using Krylov
         @test isapprox(compute_totals(sp_part).mass, m_p0; atol = 0.01)
     end
 
+    @testset "Conflicting solver options are rejected" begin
+        gcfg(max_level) = GridConfig(n_cells = (8, 8, 1), max_level = max_level)
+        g1, g2 = FluidGrid(gcfg(0)), FluidGrid(gcfg(1))
+        build(g; kw...) = FluidSolver(g, MhdPhysics(MhdEq); solver_cfg = SolverConfig(; kw...))
+        @test_throws "mutually exclusive" build(g1; use_implicit = true, use_semi_implicit = true)
+        @test_throws "does not support use_ct" build(g1; use_implicit = true, use_ct = true)
+        @test_throws "use_semi_implicit does not support use_ct" build(g1; use_ct = true, use_semi_implicit = true)
+        @test_throws "requires use_implicit" build(g1; use_part_implicit = true)
+        @test_throws "skip the resistivity solve" build(g2; use_semi_implicit = true, use_subcycling = true)
+        @test build(g1; use_semi_implicit = true, use_subcycling = true) isa FluidSolver
+
+        spitzer = SpitzerResistivity(; eta0 = 0.02)
+        @test_throws "conflicts with" MhdPhysics(MhdEq; eta_resist = 0.01, resistivity_model = spitzer)
+        @test MhdPhysics(MhdEq; resistivity_model = spitzer).eta_resist == 0.02
+        @test MhdPhysics(MhdEq; eta_resist = 0.02, resistivity_model = spitzer).eta_resist == 0.02
+    end
+
     @testset "Expanded PARAM.in Reader Keywords" begin
         mktempdir() do pdir
             pin = joinpath(pdir, "PARAM.in")
@@ -526,7 +543,7 @@ using Krylov
                 1.0
                 """,
             )
-            pc = read_param_in(pin)
+            pc = @test_logs (:warn, r"CflImpl") match_mode = :any read_param_in(pin)
             @test pc.grid_cfg.n_ghost == 3 # auto-adjusted for WenoZ5
             @test pc.grid_cfg.max_level == 2
             @test pc.solver_cfg.limiter == LIMITER_WENOZ5

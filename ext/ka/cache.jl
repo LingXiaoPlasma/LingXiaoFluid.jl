@@ -174,56 +174,6 @@ end
     )
 end
 
-# Module-level WeakKeyDict caching (BatchedMFDescriptor, max_fab_dims) keyed by
-# owned MultiFab object identity so apply_outer_bc!/apply_body_bc!/coupling never
-# re-upload FAB descriptor arrays during steady-state time stepping.
-const _MF_DESC_CACHE = WeakKeyDict{Any, Any}()
-
-function _compute_max_fab_dims(mf)::NTuple{3, Int32}
-    raw = AMReX._collect_raw_fab_batch(mf)
-    mx = Int32(0)
-    my = Int32(0)
-    mz = Int32(0)
-    @inbounds for e in raw
-        e.fab_nx > mx && (mx = e.fab_nx)
-        e.fab_ny > my && (my = e.fab_ny)
-        e.fab_nz > mz && (mz = e.fab_nz)
-    end
-    return (mx, my, mz)
-end
-
-function _get_desc_and_fabdims(mf)
-    if mf isa AMReX.JlMultiFabAllocated || mf isa AMReX.JliMultiFabAllocated
-        cached = get(_MF_DESC_CACHE, mf, nothing)
-        if cached !== nothing
-            return cached::Tuple{AMReX.BatchedMFDescriptor, NTuple{3, Int32}}
-        end
-        desc = AMReX.batched_mf_descriptor(mf)
-        fdims = _compute_max_fab_dims(mf)
-        pair = (desc, fdims)
-        _MF_DESC_CACHE[mf] = pair
-        return pair
-    end
-    desc = AMReX.batched_mf_descriptor(mf)
-    return (desc, _compute_max_fab_dims(mf))
-end
-
-function _get_desc(mf)
-    if mf isa AMReX.JlMultiFabAllocated || mf isa AMReX.JliMultiFabAllocated
-        desc, _ = _get_desc_and_fabdims(mf)
-        return desc
-    end
-    return AMReX.batched_mf_descriptor(mf)
-end
-
-@inline function _choose_wg(mx::Int, my::Int, mzf::Int; max_threads::Int = 128)::NTuple{3, Int}
-    nx = clamp(mx, 1, 32)
-    rem_y = max(1, max_threads ÷ nx)
-    ny = clamp(my, 1, min(8, rem_y))
-    nz = clamp(mzf, 1, max(1, max_threads ÷ (nx * ny)))
-    return (nx, ny, nz)
-end
-
 const _RED_MAX_GROUPS = 512
 const _RED_SLOTS = 8
 
@@ -301,11 +251,11 @@ function _build_solver_gpu_cache(solver::LF.FluidSolver{Eq})::_SolverGpuCache wh
     fluxes = Vector{NTuple{3, AMReX.BatchedMFDescriptor}}(undef, nlev)
 
     for l in 1:nlev
-        u_new[l] = _get_desc(solver.state_new[l])
-        u_old[l] = _get_desc(solver.state_old[l])
-        cs[l] = _get_desc(solver.grid.cell_status[l])
+        u_new[l] = amrex_mf_descriptor(solver.state_new[l])
+        u_old[l] = amrex_mf_descriptor(solver.state_old[l])
+        cs[l] = amrex_mf_descriptor(solver.grid.cell_status[l])
         flx = solver.fluxes[l]
-        fluxes[l] = (_get_desc(flx[1]), _get_desc(flx[2]), _get_desc(flx[3]))
+        fluxes[l] = (amrex_mf_descriptor(flx[1]), amrex_mf_descriptor(flx[2]), amrex_mf_descriptor(flx[3]))
     end
 
     use_ct = solver.solver_cfg.use_ct
@@ -317,9 +267,9 @@ function _build_solver_gpu_cache(solver::LF.FluidSolver{Eq})::_SolverGpuCache wh
             fb = solver.face_B[l]
             fb0 = solver.face_B_old[l]
             ee = solver.edge_E[l]
-            face_B[l] = (_get_desc(fb[1]), _get_desc(fb[2]), _get_desc(fb[3]))
-            face_B_old[l] = (_get_desc(fb0[1]), _get_desc(fb0[2]), _get_desc(fb0[3]))
-            edge_E[l] = (_get_desc(ee[1]), _get_desc(ee[2]), _get_desc(ee[3]))
+            face_B[l] = (amrex_mf_descriptor(fb[1]), amrex_mf_descriptor(fb[2]), amrex_mf_descriptor(fb[3]))
+            face_B_old[l] = (amrex_mf_descriptor(fb0[1]), amrex_mf_descriptor(fb0[2]), amrex_mf_descriptor(fb0[3]))
+            edge_E[l] = (amrex_mf_descriptor(ee[1]), amrex_mf_descriptor(ee[2]), amrex_mf_descriptor(ee[3]))
         end
     end
 
@@ -341,9 +291,9 @@ function _build_solver_gpu_cache(solver::LF.FluidSolver{Eq})::_SolverGpuCache wh
             )
             _populate_tabulated_b0!(cmf, fmf, solver.grid, lev, solver.phys)
             b0_cell_mfs[l] = cmf
-            b0_cell_descs[l] = _get_desc(cmf)
+            b0_cell_descs[l] = amrex_mf_descriptor(cmf)
             b0_face_mfs[l] = fmf
-            b0_face_descs[l] = (_get_desc(fmf[1]), _get_desc(fmf[2]), _get_desc(fmf[3]))
+            b0_face_descs[l] = (amrex_mf_descriptor(fmf[1]), amrex_mf_descriptor(fmf[2]), amrex_mf_descriptor(fmf[3]))
         end
     end
 

@@ -105,8 +105,6 @@ Base.@kwdef struct AmrConfig
     lohner_vars::Vector{Int} = Int[]
     lohner_threshold::Float64 = 0.3
     lohner_eps::Float64 = 0.01
-    coarsen_threshold::Float64 = 0.05
-    n_error_buf::Int = 1
     interp_type::AMReX.InterpType = AMReX.CellConservativeLinear
     tag_fn::Any = nothing
 end
@@ -140,9 +138,7 @@ Base.@kwdef struct SolverConfig
     use_part_implicit::Bool = false
     implicit_fn::Any = nothing
     use_bdf2::Bool = false
-    use_newton::Bool = false
     max_iter_newton::Int = 1
-    cfl_impl::Float64 = 100.0
     impl_coeff::Float64 = 1.0
     impl_tol::Float64 = 1.0e-3
     impl_max_iter::Int = 100

@@ -252,56 +252,51 @@ end
         j = Int(ue.valid_lo[2]) + ty - 1
         k = Int(ue.valid_lo[3]) + tz - 1
 
-        if has_body
-            cs_arr = @inbounds cs_entries[fab_idx].arr
-            if Bit.is_body(@inbounds cs_arr[i, j, k, 1])
-                return nothing
+        if !(has_body && Bit.is_body(@inbounds cs_entries[fab_idx].arr[i, j, k, 1]))
+            arr = ue.arr
+            half = FT(0.5)
+            z0 = zero(FT)
+            tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+            jx, jy, jz = LF._centered_curl_b(arr, i, j, k, LF.iBx(Eq), LF.iBy(Eq), LF.iBz(Eq), inv_dx, active)
+
+            rho_q_ion = z0
+            j_ion_x = z0; j_ion_y = z0; j_ion_z = z0
+            @inbounds for f in 1:NF
+                f == electron_fluid && continue
+                qm_f = q_over_m[f]
+                rho_q_ion += qm_f * arr[i, j, k, LF.iFluidRho(Eq, f)]
+                j_ion_x += qm_f * arr[i, j, k, LF.iFluidMx(Eq, f)]
+                j_ion_y += qm_f * arr[i, j, k, LF.iFluidMy(Eq, f)]
+                j_ion_z += qm_f * arr[i, j, k, LF.iFluidMz(Eq, f)]
             end
-        end
+            inv_rq = one(FT) / max(tiny, rho_q_ion)
+            ue_x = (j_ion_x - jx) * inv_rq
+            ue_y = (j_ion_y - jy) * inv_rq
+            ue_z = (j_ion_z - jz) * inv_rq
 
-        arr = ue.arr
-        half = FT(0.5)
-        z0 = zero(FT)
-        tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
-        jx, jy, jz = LF._centered_curl_b(arr, i, j, k, LF.iBx(Eq), LF.iBy(Eq), LF.iBz(Eq), inv_dx, active)
-
-        rho_q_ion = z0
-        j_ion_x = z0; j_ion_y = z0; j_ion_z = z0
-        @inbounds for f in 1:NF
-            f == electron_fluid && continue
-            qm_f = q_over_m[f]
-            rho_q_ion += qm_f * arr[i, j, k, LF.iFluidRho(Eq, f)]
-            j_ion_x += qm_f * arr[i, j, k, LF.iFluidMx(Eq, f)]
-            j_ion_y += qm_f * arr[i, j, k, LF.iFluidMy(Eq, f)]
-            j_ion_z += qm_f * arr[i, j, k, LF.iFluidMz(Eq, f)]
-        end
-        inv_rq = one(FT) / max(tiny, rho_q_ion)
-        ue_x = (j_ion_x - jx) * inv_rq
-        ue_y = (j_ion_y - jy) * inv_rq
-        ue_z = (j_ion_z - jz) * inv_rq
-
-        rho_e = max(rho_floor, -rho_q_ion / qm_e)
-        @inbounds begin
-            arr[i, j, k, LF.iFluidRho(Eq, electron_fluid)] = rho_e
-            arr[i, j, k, LF.iFluidMx(Eq, electron_fluid)] = rho_e * ue_x
-            arr[i, j, k, LF.iFluidMy(Eq, electron_fluid)] = rho_e * ue_y
-            arr[i, j, k, LF.iFluidMz(Eq, electron_fluid)] = rho_e * ue_z
-            if correct_efield
-                b0 = if b0_entries !== nothing
-                    b0_arr = b0_entries[fab_idx].arr
-                    (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])
-                elseif LF.has_b0(phys)
-                    xc, yc, zc = LF.cell_center(plo, dx, i, j, k)
-                    LF.eval_b0(phys, xc, yc, zc)
-                else
-                    (z0, z0, z0)
+            rho_e = max(rho_floor, -rho_q_ion / qm_e)
+            @inbounds begin
+                arr[i, j, k, LF.iFluidRho(Eq, electron_fluid)] = rho_e
+                arr[i, j, k, LF.iFluidMx(Eq, electron_fluid)] = rho_e * ue_x
+                arr[i, j, k, LF.iFluidMy(Eq, electron_fluid)] = rho_e * ue_y
+                arr[i, j, k, LF.iFluidMz(Eq, electron_fluid)] = rho_e * ue_z
+                if correct_efield
+                    b0 = if b0_entries !== nothing
+                        b0_arr = b0_entries[fab_idx].arr
+                        (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])
+                    elseif LF.has_b0(phys)
+                        xc, yc, zc = LF.cell_center(plo, dx, i, j, k)
+                        LF.eval_b0(phys, xc, yc, zc)
+                    else
+                        (z0, z0, z0)
+                    end
+                    bx = arr[i, j, k, LF.iBx(Eq)] + b0[1]
+                    by = arr[i, j, k, LF.iBy(Eq)] + b0[2]
+                    bz = arr[i, j, k, LF.iBz(Eq)] + b0[3]
+                    arr[i, j, k, LF.iEx(Eq)] = -(ue_y * bz - ue_z * by)
+                    arr[i, j, k, LF.iEy(Eq)] = -(ue_z * bx - ue_x * bz)
+                    arr[i, j, k, LF.iEz(Eq)] = -(ue_x * by - ue_y * bx)
                 end
-                bx = arr[i, j, k, LF.iBx(Eq)] + b0[1]
-                by = arr[i, j, k, LF.iBy(Eq)] + b0[2]
-                bz = arr[i, j, k, LF.iBz(Eq)] + b0[3]
-                arr[i, j, k, LF.iEx(Eq)] = -(ue_y * bz - ue_z * by)
-                arr[i, j, k, LF.iEy(Eq)] = -(ue_z * bx - ue_x * bz)
-                arr[i, j, k, LF.iEz(Eq)] = -(ue_x * by - ue_y * bx)
             end
         end
     end
@@ -494,7 +489,7 @@ function _gpu_reflux_mhd!(solver::LF.FluidSolver{Eq}, lev::Int)::Nothing where {
     wg = _choose_wg(mx, my, mzf; max_threads = 256)
 
     LF.with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nf, 0; init_val = 0.0) do cons_mf
-        c_desc = _get_desc(cons_mf)
+        c_desc = amrex_mf_descriptor(cons_mf)
         _reflux_pack_mhd_kernel!(cache.backend)(
             c_desc.entries, u_desc.entries, b0_entries,
             mz, plo, dx, cache.phys_dev, use_boris, use_b0_flag, Val(Eq), Val(nv);
@@ -667,7 +662,7 @@ function LF._gpu_reflux_level!(solver::LF.FluidSolver{Eq}, lev::Int)::Nothing wh
     if Eq <: LF.TenMomentEq
         rho_floor = phys.rho_min > 0.0 ? _AMREX_FT(phys.rho_min) : tiny_f
         LF.with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nv, 0; init_val = 0.0) do cons_mf
-            c_desc = _get_desc(cons_mf)
+            c_desc = amrex_mf_descriptor(cons_mf)
             _reflux_pack_10mom_kernel!(cache.backend)(
                 c_desc.entries, u_desc.entries, mz, tiny_f, Val(Eq), Val(nv), Val(n_fl);
                 ndrange = (mx, my, mzf), workgroupsize = wg,
@@ -687,7 +682,7 @@ function LF._gpu_reflux_level!(solver::LF.FluidSolver{Eq}, lev::Int)::Nothing wh
         has_pe = (Eq <: LF.MultiIonEq) && LF.use_pe(Eq)
         pe_floor = has_pe ? (phys.pe_min >= 0.0 ? _AMREX_FT(phys.pe_min) : tiny_f) : zero(_AMREX_FT)
         LF.with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nf, 0; init_val = 0.0) do cons_mf
-            c_desc = _get_desc(cons_mf)
+            c_desc = amrex_mf_descriptor(cons_mf)
             _reflux_pack_56mom_kernel!(cache.backend)(
                 c_desc.entries, u_desc.entries, mz, inv_gm1, Val(Eq), Val(nv), Val(n_fl);
                 ndrange = (mx, my, mzf), workgroupsize = wg,
@@ -834,8 +829,8 @@ function LF._gpu_amr_build_tag_masks!(
     for lev in 0:(n_mask - 1)
         m_mf = LF.allocate_cell_imf(grid, lev, 1, 0; init_val = Int32(0))
         masks[lev + 1] = m_mf
-        m_desc = _get_desc(m_mf)
-        u_desc = _get_desc(old_states[lev + 1])
+        m_desc = amrex_mf_descriptor(m_mf)
+        u_desc = amrex_mf_descriptor(old_states[lev + 1])
         n_fabs = m_desc.n_fabs
         n_fabs == 0 && continue
         mx, my, mz = Int.(m_desc.max_valid_dims)

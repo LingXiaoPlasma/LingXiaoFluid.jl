@@ -200,6 +200,27 @@ function _allocate_level_hierarchy(grid::FluidGrid, ::Type{Eq}, phys, use_ct::Bo
     return (state_new, state_old, fluxes, flux_regs, face_B, face_B_old, edge_E, edge_flux_regs)
 end
 
+# Reject combinations in which one integrator would silently drop another.
+function _check_integrator_options(cfg::SolverConfig, max_level::Int)::Nothing
+    if cfg.use_implicit
+        cfg.use_semi_implicit && throw(
+            ArgumentError("use_implicit and use_semi_implicit are mutually exclusive: the implicit step skips the semi-implicit resistivity solve")
+        )
+        cfg.use_ct && throw(
+            ArgumentError("use_implicit does not support use_ct: the implicit step does not advance the face-centered magnetic field")
+        )
+    elseif cfg.use_part_implicit
+        throw(ArgumentError("use_part_implicit requires use_implicit = true"))
+    end
+    if cfg.use_ct && cfg.use_semi_implicit
+        throw(ArgumentError("use_semi_implicit does not support use_ct: the resistivity solve does not update the face-centered magnetic field"))
+    end
+    if cfg.use_semi_implicit && cfg.use_subcycling && max_level > 0
+        throw(ArgumentError("use_semi_implicit does not support use_subcycling with max_level > 0: subcycled steps skip the resistivity solve"))
+    end
+    return nothing
+end
+
 function FluidSolver(
         grid::FluidGrid, phys::Phys;
         solver_cfg::SolverConfig = SolverConfig(),
@@ -222,6 +243,7 @@ function FluidSolver(
     if solver_cfg.use_ct && !use_b(Eq)
         throw(ArgumentError("Constrained Transport (use_ct=true) requires magnetic field equations"))
     end
+    _check_integrator_options(solver_cfg, Int(AMReX.max_level(grid)))
 
     state_new, state_old, fluxes, flux_regs, face_B, face_B_old, edge_E, edge_flux_regs =
         _allocate_level_hierarchy(grid, Eq, phys, solver_cfg.use_ct)
@@ -248,7 +270,7 @@ When `is_primitive=true`, converts primitive velocity to momentum via `prim_to_c
 function init_state!(solver::FluidSolver{Eq}, ic_fn; is_primitive::Bool = true) where {Eq}
     nlev = n_levels(solver.grid)
     nv = nvar(Eq)
-    _with_gpu_stream(solver.grid; sync_on_exit = true) do
+    with_amrex_stream(solver.grid; sync_on_exit = true) do
         for lev in 0:(nlev - 1)
             plo = AMReX.prob_lo(solver.grid, lev)
             dx = AMReX.cell_size(solver.grid, lev)
@@ -337,6 +359,11 @@ function fill_ghost_cells_level!(solver::FluidSolver{Eq}, lev::Int, time::Float6
             time, solver.vary_bc_fn, solver.solver_cfg.use_threading, solver._tile_buf,
         )
     end
+    _fill_body_cells_level!(solver, mf, lev)
+    return nothing
+end
+
+function _fill_body_cells_level!(solver::FluidSolver, mf, lev::Int)
     if solver.ionosphere === nothing || !solver.ionosphere.active
         apply_body_bc!(
             mf, solver.grid, lev, solver.phys;
@@ -1353,7 +1380,7 @@ end
 
 function compute_dt(solver::FluidSolver{Eq})::Float64 where {Eq}
     @timeit solver.timer "compute_dt" begin
-        return _with_gpu_stream(solver.grid; sync_on_exit = false) do
+        return with_amrex_stream(solver.grid; sync_on_exit = false) do
             dt_min = 1.0e30
             check_res_cfl = (Eq <: AbstractSingleFluidMhd) && !solver.solver_cfg.use_semi_implicit &&
                 has_resistivity(solver.phys.resistivity_model)
@@ -1384,11 +1411,16 @@ SSP-RK2/3) or Berger-Oliger level subcycling (`solver_cfg.use_subcycling == true
 """
 function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
     @timeit solver.timer "advance!" begin
-        if solver.solver_cfg.use_implicit
-            _cold_call(advance_implicit!, solver, dt)
-            return solver
-        end
-        _with_gpu_stream(solver.grid; sync_on_exit = false) do
+        with_amrex_stream(solver.grid; sync_on_exit = false) do
+            if solver.ionosphere !== nothing
+                _cold_call(_update_ionosphere_hook!, solver)
+            end
+
+            if solver.solver_cfg.use_implicit
+                _cold_call(advance_implicit!, solver, dt)
+                return nothing
+            end
+
             if solver.solver_cfg.use_subcycling && n_levels(solver.grid) > 1
                 _cold_call(advance_subcycled!, solver, 0, solver.time, dt)
                 after_step!(solver, dt)
@@ -1397,10 +1429,6 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
                 end
                 solver.step += 1
                 return nothing
-            end
-
-            if solver.ionosphere !== nothing
-                _cold_call(_update_ionosphere_hook!, solver)
             end
 
             nlev = n_levels(solver.grid)

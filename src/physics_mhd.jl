@@ -206,6 +206,9 @@ function MhdPhysics(
     effective_use_b0 = use_b0 || (b0_field !== nothing)
     rmodel = resistivity_model === nothing ? UniformResistivity(eta_resist) : resistivity_model
     eta_eff = Float64(rmodel.eta0)
+    eta_resist == 0.0 || oftype(rmodel.eta0, eta_resist) == rmodel.eta0 || throw(
+        ArgumentError("eta_resist = $eta_resist conflicts with resistivity_model.eta0 = $eta_eff; pass only one of them")
+    )
     return MhdPhysics{Eq, nv, effective_use_b0, BF, typeof(rmodel), Float64}(
         gamma, gamma - 1.0, 1.0 / (gamma - 1.0),
         gamma_e, gamma_e - 1.0, 1.0 / (gamma_e - 1.0),

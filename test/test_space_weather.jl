@@ -1,5 +1,6 @@
 using Exosphere
 using IonosphereElectrodynamics
+using Krylov
 using MagnetostaticsCore: MagnetostaticsCore
 
 @testset "M2C: FluidExosphereSource & FluidIonosphereCoupler" begin
@@ -195,6 +196,60 @@ using MagnetostaticsCore: MagnetostaticsCore
             end
         end
         @test n_checked > 0
+    end
+
+    @testset "Ionosphere is solved and applied on the $name path" for (name, max_level, scfg) in (
+            ("subcycled", 1, SolverConfig(n_order = 1, cfl = 0.4, use_subcycling = true)),
+            (
+                "implicit", 0,
+                SolverConfig(n_order = 1, cfl = 0.4, use_implicit = true, use_bilu = false, impl_max_iter = 5),
+            ),
+        )
+        grid = FluidGrid(
+            GridConfig(
+                n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
+                is_periodic = (false, false, false), max_level = max_level, max_grid_size = 16,
+                use_body = true, body_radius = 1.5,
+            );
+            refine_shapes = AbstractGeoShape[SphereShape((0.0, 0.0, 0.0), 1.8)],
+        )
+        @test n_levels(grid) == max_level + 1
+        phys = MhdPhysics(
+            MhdEq;
+            use_b0 = true, dipole_moment = (0.0, 0.0, -2.0),
+            body_state = SVector{8, Float64}(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2),
+        )
+        isolver = IonosphereSolver(
+            IonosphereConfig(; n_theta_hem = 9, n_phi = 12, conductance = UniformConductance(5.0, 2.0));
+            r_iono = 0.75, dipole_moment = (0.0, 0.0, -2.0),
+        )
+        coupler = FluidIonosphereCoupler(isolver; r_fac = 2.5, u_max = 0.5)
+        bc = BCConfig(xlo = BC_FLOAT, xhi = BC_FLOAT, ylo = BC_FLOAT, yhi = BC_FLOAT, zlo = BC_FLOAT, zhi = BC_FLOAT)
+        solver = FluidSolver(grid, phys; solver_cfg = scfg, bc_cfg = bc, ionosphere = coupler)
+        init_state!(
+            solver, (x, y, z) -> begin
+                r2 = x * x + y * y + z * z + 1.0
+                SVector{8, Float64}(1.0, 0.0, 0.0, 0.0, -0.05 * y / r2, 0.05 * x / r2, 0.02 * x * z / r2, 0.1)
+            end
+        )
+        for n in 1:2
+            step!(solver)
+            @test coupler.last_solve_step == solver.step - 1 == n - 1
+        end
+
+        # The body is at rest unless the convection velocity is applied to it.
+        for lev in 0:max_level
+            max_mom = 0.0
+            AMReX.each_fab(solver.state_new[lev + 1]) do mfi, vbx, arr
+                sarr = AMReX.iarray4(grid.cell_status[lev + 1], mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    Bit.is_body(sarr[i, j, k, 1]) || continue
+                    max_mom = max(max_mom, abs(arr[i, j, k, 2]), abs(arr[i, j, k, 3]))
+                end
+            end
+            @test max_mom > 0.0
+        end
     end
 end
 

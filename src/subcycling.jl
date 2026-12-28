@@ -176,7 +176,7 @@ function fill_ghost_cells_subcycled!(solver::FluidSolver{Eq}, lev::Int, time::Fl
             solver.vary_bc_fn, false, nothing,
         )
     end
-    apply_body_bc!(mf, solver.grid, lev, solver.phys)
+    _fill_body_cells_level!(solver, mf, lev)
     return nothing
 end
 

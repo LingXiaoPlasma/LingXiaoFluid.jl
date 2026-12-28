@@ -27,16 +27,18 @@
     end
 end
 
-function _gpu_compute_cell_eta_level!(
-        eta_mf::AMReX.JlMultiFab, u_desc::AMReX.BatchedMFDescriptor,
-        grid::LF.FluidGrid, lev::Int, phys::LF.MhdPhysics{Eq}, backend,
-    ) where {Eq}
+function LF._gpu_compute_cell_eta_level!(
+        eta_mf::AMReX.JlMultiFab, u_mf::AMReX.JlMultiFab,
+        grid::LF.FluidGrid, lev::Int, phys::LF.MhdPhysics{Eq},
+    )::Nothing where {Eq}
     geom = AMReX.geometry(grid, lev)
     active = grid.active_dirs
     inv_dx = _AMREX_FT.(AMReX.inv_cell_size(grid, lev))
     tiny = _AMREX_FT === Float64 ? 1.0e-30 : _AMREX_FT(1.0e-20)
 
-    e_desc = _get_desc(eta_mf)
+    e_desc = amrex_mf_descriptor(eta_mf)
+    u_desc = amrex_mf_descriptor(u_mf)
+    backend = KA.get_backend(e_desc.entries)
     n_fabs = e_desc.n_fabs
     if n_fabs > 0
         mx, my, mz = Int.(e_desc.max_valid_dims)
@@ -72,227 +74,6 @@ function _gpu_compute_cell_eta_level!(
         end
     end
     return nothing
-end
-
-@kernel function _semi_face_beta_kernel!(
-        bf_entries, @Const(e_entries), @Const(max_nz::Int),
-        @Const(di::Int), @Const(dj::Int), @Const(dk::Int), @Const(half::FT),
-    ) where {FT <: AbstractFloat}
-    tx, ty, zf = @index(Global, NTuple)
-    fab_idx = (zf - 1) ÷ max_nz + 1
-    tz = (zf - 1) % max_nz + 1
-    be = @inbounds bf_entries[fab_idx]
-    if tx <= Int(be.valid_dims[1]) && ty <= Int(be.valid_dims[2]) && tz <= Int(be.valid_dims[3])
-        i = Int(be.valid_lo[1]) + tx - 1; j = Int(be.valid_lo[2]) + ty - 1; k = Int(be.valid_lo[3]) + tz - 1
-        e_arr = @inbounds e_entries[fab_idx].arr
-        @inbounds be.arr[i, j, k, 1] = half * (e_arr[i - di, j - dj, k - dk, 1] + e_arr[i, j, k, 1])
-    end
-end
-
-@kernel function _semi_mlmg_rhs_kernel!(
-        r_entries, @Const(u_entries), @Const(e_entries),
-        @Const(max_nz::Int), @Const(bcomp::Int),
-        @Const(active::NTuple{3, Bool}), @Const(inv_dx2::NTuple{3, FT}), @Const(dt::FT),
-    ) where {FT <: AbstractFloat}
-    tx, ty, zf = @index(Global, NTuple)
-    fab_idx = (zf - 1) ÷ max_nz + 1
-    tz = (zf - 1) % max_nz + 1
-    re = @inbounds r_entries[fab_idx]
-    if tx <= Int(re.valid_dims[1]) && ty <= Int(re.valid_dims[2]) && tz <= Int(re.valid_dims[3])
-        i = Int(re.valid_lo[1]) + tx - 1; j = Int(re.valid_lo[2]) + ty - 1; k = Int(re.valid_lo[3]) + tz - 1
-
-        u_arr = @inbounds u_entries[fab_idx].arr
-        e_arr = @inbounds e_entries[fab_idx].arr
-        ax1, ax2, ax3 = active
-        half = FT(0.5)
-        @inbounds begin
-            ec = e_arr[i, j, k, 1]
-            bc_v = u_arr[i, j, k, bcomp]
-            divf = zero(FT)
-            if ax1
-                ep = half * (ec + e_arr[i + 1, j, k, 1]) * inv_dx2[1]
-                em = half * (ec + e_arr[i - 1, j, k, 1]) * inv_dx2[1]
-                divf += ep * (u_arr[i + 1, j, k, bcomp] - bc_v) - em * (bc_v - u_arr[i - 1, j, k, bcomp])
-            end
-            if ax2
-                ep = half * (ec + e_arr[i, j + 1, k, 1]) * inv_dx2[2]
-                em = half * (ec + e_arr[i, j - 1, k, 1]) * inv_dx2[2]
-                divf += ep * (u_arr[i, j + 1, k, bcomp] - bc_v) - em * (bc_v - u_arr[i, j - 1, k, bcomp])
-            end
-            if ax3
-                ep = half * (ec + e_arr[i, j, k + 1, 1]) * inv_dx2[3]
-                em = half * (ec + e_arr[i, j, k - 1, 1]) * inv_dx2[3]
-                divf += ep * (u_arr[i, j, k + 1, bcomp] - bc_v) - em * (bc_v - u_arr[i, j, k - 1, bcomp])
-            end
-            re.arr[i, j, k, 1] = dt * divf
-        end
-    end
-end
-
-@kernel function _semi_mlmg_ohmic_kernel!(
-        u_entries, @Const(e_entries),
-        @Const(max_nz::Int), @Const(ibx::Int), @Const(ip::Int),
-        @Const(active::NTuple{3, Bool}), @Const(inv_dx::NTuple{3, FT}),
-        @Const(gm1_dt::FT),
-    ) where {FT <: AbstractFloat}
-    tx, ty, zf = @index(Global, NTuple)
-    fab_idx, ue, i, j, k, valid = _decode_fab_xyz(tx, ty, zf, max_nz, u_entries)
-    if valid
-        u_arr = ue.arr
-        e_arr = @inbounds e_entries[fab_idx].arr
-        @inbounds begin
-            jx, jy, jz = LF._centered_curl_b(u_arr, i, j, k, ibx, ibx + 1, ibx + 2, inv_dx, active)
-            j2 = jx * jx + jy * jy + jz * jz
-            u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
-        end
-    end
-end
-
-@kernel function _semi_mlmg_add_db_kernel!(
-        u_entries, @Const(d_entries), @Const(max_nz::Int), @Const(ibx::Int),
-    )
-    tx, ty, zf = @index(Global, NTuple)
-    fab_idx = (zf - 1) ÷ max_nz + 1
-    tz = (zf - 1) % max_nz + 1
-    ue = @inbounds u_entries[fab_idx]
-    if tx <= Int(ue.valid_dims[1]) && ty <= Int(ue.valid_dims[2]) && tz <= Int(ue.valid_dims[3])
-        i = Int(ue.valid_lo[1]) + tx - 1; j = Int(ue.valid_lo[2]) + ty - 1; k = Int(ue.valid_lo[3]) + tz - 1
-        u_arr = ue.arr
-        d_arr = @inbounds d_entries[fab_idx].arr
-        @inbounds begin
-            u_arr[i, j, k, ibx] += d_arr[i, j, k, 1]
-            u_arr[i, j, k, ibx + 1] += d_arr[i, j, k, 2]
-            u_arr[i, j, k, ibx + 2] += d_arr[i, j, k, 3]
-        end
-    end
-end
-
-function LF._gpu_semi_implicit_mlmg!(solver::LF.FluidSolver{Eq}, dt::Float64)::NamedTuple{(:iters, :converged), Tuple{Int, Bool}} where {Eq}
-    cache = _get_gpu_cache(solver)
-    grid = solver.grid
-    nlev = LF.n_levels(grid)
-    theta = solver.solver_cfg.semi_impl_coeff
-    tol = _AMREX_FT === Float32 ? max(solver.solver_cfg.semi_tol, 1.0e-5) : solver.solver_cfg.semi_tol
-    abstol = _AMREX_FT === Float32 ? 1.0e-6 : 1.0e-14
-    max_iter = solver.solver_cfg.semi_max_iter
-    active = grid.active_dirs
-    ibx = LF.iBx(Eq)
-    ip = LF.iP(Eq)
-    gm1_dt = _AMREX_FT(solver.phys.gamma_m1 * dt)
-    dt_ft = _AMREX_FT(dt)
-    half_ft = _AMREX_FT(0.5)
-    z0_ft = zero(_AMREX_FT)
-
-    LF.fill_ghost_cells!(solver, solver.time)
-
-    eta_mfs = AMReX.JlMultiFabAllocated[]
-    beta_faces = NTuple{3, AMReX.JlMultiFabAllocated}[]
-    sol_mfs = AMReX.JlMultiFabAllocated[]
-    rhs_mfs = AMReX.JlMultiFabAllocated[]
-    db_mfs = AMReX.JlMultiFabAllocated[]
-
-    for lev in 0:(nlev - 1)
-        u_desc = cache.u_new[lev + 1]
-        eta_mf = LF.allocate_cell_mf(grid, lev, 1, 1; init_val = 0.0)
-        _gpu_compute_cell_eta_level!(eta_mf, u_desc, grid, lev, solver.phys, cache.backend)
-        push!(eta_mfs, eta_mf)
-        e_desc = _get_desc(eta_mf)
-
-        bfx = LF.allocate_face_mf(grid, lev, 1, 1, 0; init_val = 0.0)
-        bfy = LF.allocate_face_mf(grid, lev, 2, 1, 0; init_val = 0.0)
-        bfz = LF.allocate_face_mf(grid, lev, 3, 1, 0; init_val = 0.0)
-        for (d, bmf, (di, dj, dk)) in ((1, bfx, (1, 0, 0)), (2, bfy, (0, 1, 0)), (3, bfz, (0, 0, 1)))
-            active[d] || continue
-            bd = _get_desc(bmf)
-            bd.n_fabs == 0 && continue
-            mx, my, mz = Int.(bd.max_valid_dims)
-            (mx == 0 || my == 0 || mz == 0) && continue
-            mzf = mz * bd.n_fabs
-            _semi_face_beta_kernel!(cache.backend)(
-                bd.entries, e_desc.entries, mz, di, dj, dk, half_ft;
-                ndrange = (mx, my, mzf), workgroupsize = _choose_wg(mx, my, mzf; max_threads = 256),
-            )
-        end
-        push!(beta_faces, (bfx, bfy, bfz))
-        push!(sol_mfs, LF.allocate_cell_mf(grid, lev, 1, 1; init_val = 0.0))
-        push!(rhs_mfs, LF.allocate_cell_mf(grid, lev, 1, 0; init_val = 0.0))
-        push!(db_mfs, LF.allocate_cell_mf(grid, lev, 3, 0; init_val = 0.0))
-    end
-
-    bc = solver.bc_cfg
-    p1, p2, p3 = grid.config.is_periodic
-    lo_bc = (
-        p1 ? AMReX.LOPeriodic : LF._bc_to_linop(bc.xlo),
-        p2 ? AMReX.LOPeriodic : LF._bc_to_linop(bc.ylo),
-        p3 ? AMReX.LOPeriodic : LF._bc_to_linop(bc.zlo),
-    )
-    hi_bc = (
-        p1 ? AMReX.LOPeriodic : LF._bc_to_linop(bc.xhi),
-        p2 ? AMReX.LOPeriodic : LF._bc_to_linop(bc.yhi),
-        p3 ? AMReX.LOPeriodic : LF._bc_to_linop(bc.zhi),
-    )
-
-    op = AMReX.MLABecLaplacian(grid.amr; ncomp = 1)
-    AMReX.set_domain_bc!(op, lo_bc, hi_bc)
-    AMReX.set_scalars!(op, 1.0, theta * dt)
-    for lev in 0:(nlev - 1)
-        AMReX.set_a_coeffs!(op, lev, 1.0)
-        AMReX.set_b_coeffs!(op, lev, beta_faces[lev + 1])
-        AMReX.set_level_bc!(op, lev, nothing)
-    end
-    mlmg = AMReX.MLMG(op; verbose = 0, max_iter = max_iter)
-
-    all_conv = true
-    GC.@preserve op eta_mfs beta_faces sol_mfs rhs_mfs db_mfs begin
-        for c in 0:2
-            for lev in 0:(nlev - 1)
-                l = lev + 1
-                AMReX.set_val!(sol_mfs[l], 0.0)
-                u_desc = cache.u_new[l]
-                e_desc = _get_desc(eta_mfs[l])
-                r_desc = _get_desc(rhs_mfs[l])
-                r_desc.n_fabs == 0 && continue
-                mx, my, mz = Int.(r_desc.max_valid_dims)
-                (mx == 0 || my == 0 || mz == 0) && continue
-                inv_dx = _AMREX_FT.(AMReX.inv_cell_size(grid, lev))
-                inv_dx2 = (active[1] ? inv_dx[1]^2 : z0_ft, active[2] ? inv_dx[2]^2 : z0_ft, active[3] ? inv_dx[3]^2 : z0_ft)
-                mzf = mz * r_desc.n_fabs
-                _semi_mlmg_rhs_kernel!(cache.backend)(
-                    r_desc.entries, u_desc.entries, e_desc.entries, mz, ibx + c, active, inv_dx2, dt_ft;
-                    ndrange = (mx, my, mzf), workgroupsize = _choose_wg(mx, my, mzf; max_threads = 256),
-                )
-            end
-            res_norm = AMReX.solve!(mlmg, sol_mfs, rhs_mfs; reltol = tol, abstol = abstol)
-            all_conv &= isfinite(res_norm)
-            for lev in 0:(nlev - 1)
-                AMReX.copy_from!(db_mfs[lev + 1], sol_mfs[lev + 1], 0, c, 1, 0)
-            end
-        end
-
-        for lev in 0:(nlev - 1)
-            l = lev + 1
-            u_desc = cache.u_new[l]
-            u_desc.n_fabs == 0 && continue
-            mx, my, mz = Int.(u_desc.max_valid_dims)
-            (mx == 0 || my == 0 || mz == 0) && continue
-            e_desc = _get_desc(eta_mfs[l])
-            d_desc = _get_desc(db_mfs[l])
-            inv_dx = _AMREX_FT.(AMReX.inv_cell_size(grid, lev))
-            mzf = mz * u_desc.n_fabs
-            _semi_mlmg_ohmic_kernel!(cache.backend)(
-                u_desc.entries, e_desc.entries, mz, ibx, ip, active, inv_dx, gm1_dt;
-                ndrange = (mx, my, mzf), workgroupsize = _choose_wg(mx, my, mzf; max_threads = 256),
-            )
-            _semi_mlmg_add_db_kernel!(cache.backend)(
-                u_desc.entries, d_desc.entries, mz, ibx;
-                ndrange = (mx, my, mzf), workgroupsize = _choose_wg(mx, my, mzf; max_threads = 256),
-            )
-        end
-        AMReX.sync_julia_stream!()
-    end
-
-    LF.average_down!(solver)
-    return (iters = 3, converged = all_conv)
 end
 
 # ------------------------------------------------------------------------------
@@ -496,7 +277,7 @@ function LF._gpu_semi_implicit_gmres!(solver::LF.FluidSolver{Eq}, dt::Float64)::
 
         dof_mf = LF.allocate_cell_imf(grid, lev, 1, 0; init_val = Int32(-1))
         lev_iters, lev_conv = GC.@preserve dof_mf begin
-            dof_desc = _get_desc(dof_mf)
+            dof_desc = amrex_mf_descriptor(dof_mf)
             d_cnt = cache.d_nbad
             fill!(d_cnt, Int32(0))
             n_cells = 0
@@ -524,11 +305,11 @@ function LF._gpu_semi_implicit_gmres!(solver::LF.FluidSolver{Eq}, dt::Float64)::
 
                 LF.with_scratch_mf!(solver.scratch_pool, grid, lev, 1, 1; init_val = 0.0) do eta_mf
                     LF.fill_ghost_cells_level!(solver, lev, solver.time)
-                    _gpu_compute_cell_eta_level!(eta_mf, u_desc, grid, lev, solver.phys, backend)
-                    e_desc = _get_desc(eta_mf)
+                    LF._gpu_compute_cell_eta_level!(eta_mf, solver.state_new[l], grid, lev, solver.phys)
+                    e_desc = amrex_mf_descriptor(eta_mf)
 
                     LF.with_scratch_mf!(solver.scratch_pool, grid, lev, 3, 1; init_val = 0.0) do db_mf
-                        d_desc = _get_desc(db_mf)
+                        d_desc = amrex_mf_descriptor(db_mf)
                         d_rhs = KA.zeros(backend, Float64, n_dof)
                         d_inv_diag = KA.zeros(backend, Float64, n_dof)
                         rhs = AMReX.GenericMPIDistVector(d_rhs)
@@ -712,7 +493,7 @@ function _gpu_build_part_implicit_masks(solver::LF.FluidSolver{Eq}, dt::Float64,
             AMReX.copy_mf_to_device!(m_mf, hm; nghost = Int32(0))
             d_counts .+= Adapt.adapt(backend, Int32[n_imp_h, n_tot_h])
         else
-            m_desc = _get_desc(m_mf)
+            m_desc = amrex_mf_descriptor(m_mf)
             m_desc.n_fabs == 0 && continue
             mx, my, mz = Int.(m_desc.max_valid_dims)
             (mx == 0 || my == 0 || mz == 0) && continue
@@ -846,7 +627,7 @@ function _gpu_explicit_step_unmasked!(
             (mx == 0 || my == 0 || mz == 0) && continue
             u0_desc = cache.u_old[l]
             cs_desc = cache.cs[l]
-            m_desc = _get_desc(mask_mfs[l])
+            m_desc = amrex_mf_descriptor(mask_mfs[l])
             fx_d, fy_d, fz_d = cache.fluxes[l]
             b0_entries = tab_b0 ? cache.b0_cell_descs[l].entries : nothing
             plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
@@ -1181,7 +962,7 @@ function LF._gpu_advance_implicit!(
         for lev in 0:(nlev - 1)
             l = lev + 1
             dmf = LF.allocate_cell_imf(solver.grid, lev, 1, 0; init_val = Int32(-1))
-            ddesc = _get_desc(dmf)
+            ddesc = amrex_mf_descriptor(dmf)
             dof_mfs[l] = dmf
             dof_descs[l] = ddesc
             if ddesc.n_fabs > 0
@@ -1189,7 +970,7 @@ function LF._gpu_advance_implicit!(
                 if mx > 0 && my > 0 && mz > 0
                     mzf = mz * ddesc.n_fabs
                     _assign_masked_dof_kernel!(backend)(
-                        ddesc.entries, cache.cs[l].entries, _get_desc(mask_mfs[l]).entries, d_cnt, mz;
+                        ddesc.entries, cache.cs[l].entries, amrex_mf_descriptor(mask_mfs[l]).entries, d_cnt, mz;
                         ndrange = (mx, my, mzf), workgroupsize = _choose_wg(mx, my, mzf; max_threads = 256),
                     )
                 end
@@ -1210,7 +991,7 @@ function LF._gpu_advance_implicit!(
                     (mx == 0 || my == 0 || mz == 0) && continue
                     mzf = mz * ddesc.n_fabs
                     _pack_state_dof_kernel!(backend)(
-                        vdata, _get_desc(mfs[l]).entries, ddesc.entries, mz, nv_val;
+                        vdata, amrex_mf_descriptor(mfs[l]).entries, ddesc.entries, mz, nv_val;
                         ndrange = (mx, my, mzf), workgroupsize = _choose_wg(mx, my, mzf; max_threads = 256),
                     )
                 end
@@ -1229,7 +1010,7 @@ function LF._gpu_advance_implicit!(
                     (mx == 0 || my == 0 || mz == 0) && continue
                     mzf = mz * ddesc.n_fabs
                     _unpack_state_dof_kernel!(backend)(
-                        _get_desc(mfs[l]).entries, ddesc.entries, vdata, mz, nv_val;
+                        amrex_mf_descriptor(mfs[l]).entries, ddesc.entries, vdata, mz, nv_val;
                         ndrange = (mx, my, mzf), workgroupsize = _choose_wg(mx, my, mzf; max_threads = 256),
                     )
                 end
