@@ -57,3 +57,8 @@ LingXiaoFluidIonosphereExt = "IonosphereElectrodynamics"
 LingXiaoFluidKAExosphereExt = ["KernelAbstractions", "Adapt", "Atomix", "Exosphere"]
 LingXiaoFluidKAExt = ["KernelAbstractions", "Adapt", "Atomix"]
 LingXiaoFluidKrylovExt = "Krylov"
+
+[sources]
+Exosphere = { url = "https://github.com/JuliaSpacePhysics/Exosphere.jl.git", rev = "main" }
+IonosphereElectrodynamics = { url = "https://github.com/JuliaSpacePhysics/IonosphereElectrodynamics.jl.git", rev = "main" }
+LingXiaoBase = { url = "https://github.com/LingXiaoPlasma/LingXiaoBase.jl.git", rev = "refactor/simplify-architecture" }
