@@ -200,6 +200,24 @@ function _allocate_level_hierarchy(grid::FluidGrid, ::Type{Eq}, phys, use_ct::Bo
     return (state_new, state_old, fluxes, flux_regs, face_B, face_B_old, edge_E, edge_flux_regs)
 end
 
+# Reject combinations in which one integrator would silently drop another.
+function _check_integrator_options(cfg::SolverConfig, max_level::Int)::Nothing
+    if cfg.use_implicit
+        cfg.use_semi_implicit && throw(
+            ArgumentError("use_implicit and use_semi_implicit are mutually exclusive: the implicit step skips the semi-implicit resistivity solve")
+        )
+        cfg.use_ct && throw(
+            ArgumentError("use_implicit does not support use_ct: the implicit step does not advance the face-centered magnetic field")
+        )
+    elseif cfg.use_part_implicit
+        throw(ArgumentError("use_part_implicit requires use_implicit = true"))
+    end
+    if cfg.use_semi_implicit && cfg.use_subcycling && max_level > 0
+        throw(ArgumentError("use_semi_implicit does not support use_subcycling with max_level > 0: subcycled steps skip the resistivity solve"))
+    end
+    return nothing
+end
+
 function FluidSolver(
         grid::FluidGrid, phys::Phys;
         solver_cfg::SolverConfig = SolverConfig(),
@@ -222,6 +240,7 @@ function FluidSolver(
     if solver_cfg.use_ct && !use_b(Eq)
         throw(ArgumentError("Constrained Transport (use_ct=true) requires magnetic field equations"))
     end
+    _check_integrator_options(solver_cfg, Int(AMReX.max_level(grid)))
 
     state_new, state_old, fluxes, flux_regs, face_B, face_B_old, edge_E, edge_flux_regs =
         _allocate_level_hierarchy(grid, Eq, phys, solver_cfg.use_ct)

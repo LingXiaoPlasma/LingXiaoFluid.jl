@@ -12,9 +12,12 @@ Select the backend via `SolverConfig(semi_impl_solver = ...)`:
 - `:gmres` (default): matrix-free `Krylov.gmres` with variable-coefficient Jacobi preconditioning and MPI reductions via `MPIDistVector`. Load `using Krylov` to activate the `LingXiaoFluidKrylovExt` extension (not required for `:mlmg`).
 - `:mlmg`: multi-level composite AMReX `MLABecLaplacian` + `MLMG` solver across the entire AMR hierarchy.
 
+The solve runs after a synchronized step, so it cannot be combined with `use_subcycling` on a refined grid.
+
 ## Implicit Newton-Krylov (`advance_implicit!`)
 
-Requires `using Krylov` to load `LingXiaoFluidKrylovExt`.
+Requires `using Krylov` to load `LingXiaoFluidKrylovExt`. Cannot be combined with `use_semi_implicit`
+or `use_ct`, because the implicit step advances neither the split resistivity nor the face-centered field.
 
 - **Block-ILU(0) (`use_bilu = true`)**: per-FAB structured 7-point block ILU(0) preconditioner assembled
   from first-order Rusanov flux Jacobians with full conservative-to-pressure transformation.
