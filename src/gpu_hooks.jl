@@ -11,23 +11,6 @@
     return nothing
 end
 
-const _IN_GPU_STREAM = Ref(false)
-
-@inline function _with_gpu_stream(f::F, grid::FluidGrid; sync_on_exit::Bool = false) where {F}
-    if !grid.is_gpu || _IN_GPU_STREAM[]
-        return f()
-    end
-    if Base.get_extension(AMReX, :AMReXCUDAExt) === nothing
-        _ka_ext_missing("_with_gpu_stream")
-    end
-    _IN_GPU_STREAM[] = true
-    try
-        return AMReX.with_julia_stream(f; sync_on_exit = sync_on_exit)
-    finally
-        _IN_GPU_STREAM[] = false
-    end
-end
-
 function _ka_ext_missing(fn::AbstractString)
     error(
         "GPU execution for `LingXiaoFluid.$fn` requires `KernelAbstractions`, `Adapt`, and `Atomix` " *

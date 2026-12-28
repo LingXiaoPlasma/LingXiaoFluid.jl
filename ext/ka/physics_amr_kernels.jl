@@ -494,7 +494,7 @@ function _gpu_reflux_mhd!(solver::LF.FluidSolver{Eq}, lev::Int)::Nothing where {
     wg = _choose_wg(mx, my, mzf; max_threads = 256)
 
     LF.with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nf, 0; init_val = 0.0) do cons_mf
-        c_desc = _get_desc(cons_mf)
+        c_desc = amrex_mf_descriptor(cons_mf)
         _reflux_pack_mhd_kernel!(cache.backend)(
             c_desc.entries, u_desc.entries, b0_entries,
             mz, plo, dx, cache.phys_dev, use_boris, use_b0_flag, Val(Eq), Val(nv);
@@ -667,7 +667,7 @@ function LF._gpu_reflux_level!(solver::LF.FluidSolver{Eq}, lev::Int)::Nothing wh
     if Eq <: LF.TenMomentEq
         rho_floor = phys.rho_min > 0.0 ? _AMREX_FT(phys.rho_min) : tiny_f
         LF.with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nv, 0; init_val = 0.0) do cons_mf
-            c_desc = _get_desc(cons_mf)
+            c_desc = amrex_mf_descriptor(cons_mf)
             _reflux_pack_10mom_kernel!(cache.backend)(
                 c_desc.entries, u_desc.entries, mz, tiny_f, Val(Eq), Val(nv), Val(n_fl);
                 ndrange = (mx, my, mzf), workgroupsize = wg,
@@ -687,7 +687,7 @@ function LF._gpu_reflux_level!(solver::LF.FluidSolver{Eq}, lev::Int)::Nothing wh
         has_pe = (Eq <: LF.MultiIonEq) && LF.use_pe(Eq)
         pe_floor = has_pe ? (phys.pe_min >= 0.0 ? _AMREX_FT(phys.pe_min) : tiny_f) : zero(_AMREX_FT)
         LF.with_scratch_mf!(solver.scratch_pool, solver.grid, lev, nf, 0; init_val = 0.0) do cons_mf
-            c_desc = _get_desc(cons_mf)
+            c_desc = amrex_mf_descriptor(cons_mf)
             _reflux_pack_56mom_kernel!(cache.backend)(
                 c_desc.entries, u_desc.entries, mz, inv_gm1, Val(Eq), Val(nv), Val(n_fl);
                 ndrange = (mx, my, mzf), workgroupsize = wg,
@@ -834,8 +834,8 @@ function LF._gpu_amr_build_tag_masks!(
     for lev in 0:(n_mask - 1)
         m_mf = LF.allocate_cell_imf(grid, lev, 1, 0; init_val = Int32(0))
         masks[lev + 1] = m_mf
-        m_desc = _get_desc(m_mf)
-        u_desc = _get_desc(old_states[lev + 1])
+        m_desc = amrex_mf_descriptor(m_mf)
+        u_desc = amrex_mf_descriptor(old_states[lev + 1])
         n_fabs = m_desc.n_fabs
         n_fabs == 0 && continue
         mx, my, mz = Int.(m_desc.max_valid_dims)

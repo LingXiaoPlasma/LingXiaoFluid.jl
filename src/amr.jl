@@ -325,7 +325,7 @@ Perform dynamic AMR regridding using `AMReX.on_error_est!` + `AMReX.regrid_level
 function regrid!(solver::FluidSolver{Eq}, time::Float64) where {Eq}
     AMReX.max_level(solver.grid) <= 0 && return nothing
     @timeit solver.timer "regrid!" begin
-        _with_gpu_stream(solver.grid; sync_on_exit = false) do
+        with_amrex_stream(solver.grid; sync_on_exit = false) do
             snap = snapshot_for_regrid(solver)
             grid = solver.grid
             used_gpu_masks = false

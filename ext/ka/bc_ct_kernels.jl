@@ -174,7 +174,7 @@ function LF._gpu_apply_outer_bc!(
         return nothing
     end
 
-    desc, fdims = _get_desc_and_fabdims(mf)
+    desc, fdims = amrex_mf_descriptor_and_dims(mf)
     n_fabs = desc.n_fabs
     n_fabs == 0 && return nothing
     fnx, fny, fnz = Int.(fdims)
@@ -263,10 +263,10 @@ function LF._gpu_apply_body_bc!(
     grid.config.use_body || return nothing
     Eq = _physics_eq(phys)
     NV = LF.nvar(Eq)
-    desc, fdims = _get_desc_and_fabdims(mf)
+    desc, fdims = amrex_mf_descriptor_and_dims(mf)
     n_fabs = desc.n_fabs
     n_fabs == 0 && return nothing
-    cs_desc = _get_desc(grid.cell_status[lev + 1])
+    cs_desc = amrex_mf_descriptor(grid.cell_status[lev + 1])
     fnx, fny, fnz = Int.(fdims)
     (fnx == 0 || fny == 0 || fnz == 0) && return nothing
     phys_dev = LF._to_precision(_AMREX_FT, phys)
@@ -329,7 +329,7 @@ function LF._gpu_fill_face_B_ghosts_ct!(
         mf = face_B[d]
         AMReX.fill_boundary!(mf, geom)
         if !(p1 && p2 && p3)
-            desc = _get_desc(mf)
+            desc = amrex_mf_descriptor(mf)
             n_fabs = desc.n_fabs
             n_fabs == 0 && continue
             mx, my, mz = Int.(desc.max_valid_dims)

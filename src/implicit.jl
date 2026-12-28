@@ -618,7 +618,7 @@ Advance the fluid state by `dt` using a matrix-free Newton-Krylov (`Krylov.gmres
 function advance_implicit!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
     @timeit solver.timer "advance_implicit!" begin
         if solver.grid.is_gpu
-            return _with_gpu_stream(solver.grid; sync_on_exit = false) do
+            return with_amrex_stream(solver.grid; sync_on_exit = false) do
                 return _gpu_advance_implicit!(solver, dt)
             end
         end

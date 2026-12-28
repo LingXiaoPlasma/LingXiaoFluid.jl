@@ -267,7 +267,7 @@ When `is_primitive=true`, converts primitive velocity to momentum via `prim_to_c
 function init_state!(solver::FluidSolver{Eq}, ic_fn; is_primitive::Bool = true) where {Eq}
     nlev = n_levels(solver.grid)
     nv = nvar(Eq)
-    _with_gpu_stream(solver.grid; sync_on_exit = true) do
+    with_amrex_stream(solver.grid; sync_on_exit = true) do
         for lev in 0:(nlev - 1)
             plo = AMReX.prob_lo(solver.grid, lev)
             dx = AMReX.cell_size(solver.grid, lev)
@@ -1377,7 +1377,7 @@ end
 
 function compute_dt(solver::FluidSolver{Eq})::Float64 where {Eq}
     @timeit solver.timer "compute_dt" begin
-        return _with_gpu_stream(solver.grid; sync_on_exit = false) do
+        return with_amrex_stream(solver.grid; sync_on_exit = false) do
             dt_min = 1.0e30
             check_res_cfl = (Eq <: AbstractSingleFluidMhd) && !solver.solver_cfg.use_semi_implicit &&
                 has_resistivity(solver.phys.resistivity_model)
@@ -1408,7 +1408,7 @@ SSP-RK2/3) or Berger-Oliger level subcycling (`solver_cfg.use_subcycling == true
 """
 function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
     @timeit solver.timer "advance!" begin
-        _with_gpu_stream(solver.grid; sync_on_exit = false) do
+        with_amrex_stream(solver.grid; sync_on_exit = false) do
             if solver.ionosphere !== nothing
                 _cold_call(_update_ionosphere_hook!, solver)
             end

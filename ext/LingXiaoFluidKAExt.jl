@@ -6,7 +6,7 @@ using Atomix
 using StaticArrays: SVector, MVector, SMatrix
 using LinearAlgebra: I, norm
 using AMReX
-using LingXiaoBase
+using LingXiaoBase: LingXiaoBase, _choose_wg, amrex_mf_descriptor, amrex_mf_descriptor_and_dims
 using LingXiaoFluid
 
 const KA = KernelAbstractions

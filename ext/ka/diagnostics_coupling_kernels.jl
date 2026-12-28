@@ -685,8 +685,8 @@ function LF._gpu_extract_pic_coupling_state!(
     mx, my, mz = Int.(u_desc.max_valid_dims)
     (mx == 0 || my == 0 || mz == 0) && return nothing
 
-    b_desc = _get_desc(dst_B)
-    m_desc = _get_desc(dst_moments)
+    b_desc = amrex_mf_descriptor(dst_B)
+    m_desc = amrex_mf_descriptor(dst_moments)
     tab_b0 = _needs_tabulated_b0(solver.phys)
     b0_entries = tab_b0 ? cache.b0_cell_descs[l].entries : nothing
     plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))
@@ -757,8 +757,8 @@ function LF._gpu_inject_pic_feedback!(
     mx, my, mz = Int.(u_desc.max_valid_dims)
     (mx == 0 || my == 0 || mz == 0) && return nothing
 
-    b_desc = _get_desc(src_B)
-    m_desc = _get_desc(src_moments)
+    b_desc = amrex_mf_descriptor(src_B)
+    m_desc = amrex_mf_descriptor(src_moments)
     tab_b0 = _needs_tabulated_b0(solver.phys)
     b0_entries = tab_b0 ? cache.b0_cell_descs[l].entries : nothing
     plo = _AMREX_FT.(AMReX.prob_lo(solver.grid, lev))

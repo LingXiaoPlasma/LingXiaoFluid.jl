@@ -535,7 +535,7 @@ function advance_semi_implicit_resistivity!(solver::FluidSolver{Eq}, dt::Float64
     has_resistivity(solver.phys.resistivity_model) || return (iters = 0, converged = true)
 
     @timeit solver.timer "semi_implicit!" begin
-        return _with_gpu_stream(solver.grid; sync_on_exit = false) do
+        return with_amrex_stream(solver.grid; sync_on_exit = false) do
             if solver.solver_cfg.semi_impl_solver === :mlmg
                 return _semi_implicit_mlmg!(solver, dt)
             else
