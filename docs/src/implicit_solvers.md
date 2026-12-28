@@ -13,6 +13,7 @@ Select the backend via `SolverConfig(semi_impl_solver = ...)`:
 - `:mlmg`: multi-level composite AMReX `MLABecLaplacian` + `MLMG` solver across the entire AMR hierarchy.
 
 The solve runs after a synchronized step, so it cannot be combined with `use_subcycling` on a refined grid.
+It updates only the cell-centered field, so it cannot be combined with `use_ct` either.
 
 ## Implicit Newton-Krylov (`advance_implicit!`)
 

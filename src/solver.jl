@@ -212,6 +212,9 @@ function _check_integrator_options(cfg::SolverConfig, max_level::Int)::Nothing
     elseif cfg.use_part_implicit
         throw(ArgumentError("use_part_implicit requires use_implicit = true"))
     end
+    if cfg.use_ct && cfg.use_semi_implicit
+        throw(ArgumentError("use_semi_implicit does not support use_ct: the resistivity solve does not update the face-centered magnetic field"))
+    end
     if cfg.use_semi_implicit && cfg.use_subcycling && max_level > 0
         throw(ArgumentError("use_semi_implicit does not support use_subcycling with max_level > 0: subcycled steps skip the resistivity solve"))
     end

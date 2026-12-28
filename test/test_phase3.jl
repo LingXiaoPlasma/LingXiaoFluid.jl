@@ -465,6 +465,7 @@ using Krylov
         build(g; kw...) = FluidSolver(g, MhdPhysics(MhdEq); solver_cfg = SolverConfig(; kw...))
         @test_throws "mutually exclusive" build(g1; use_implicit = true, use_semi_implicit = true)
         @test_throws "does not support use_ct" build(g1; use_implicit = true, use_ct = true)
+        @test_throws "use_semi_implicit does not support use_ct" build(g1; use_ct = true, use_semi_implicit = true)
         @test_throws "requires use_implicit" build(g1; use_part_implicit = true)
         @test_throws "skip the resistivity solve" build(g2; use_semi_implicit = true, use_subcycling = true)
         @test build(g1; use_semi_implicit = true, use_subcycling = true) isa FluidSolver
