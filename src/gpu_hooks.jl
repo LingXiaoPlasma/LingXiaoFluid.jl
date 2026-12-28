@@ -110,10 +110,10 @@ end
     return _ka_ext_missing("_gpu_semi_implicit_gmres!")
 end
 
-@noinline function _gpu_semi_implicit_mlmg!(
-        ::Any, ::Float64,
-    )::NamedTuple{(:iters, :converged), Tuple{Int, Bool}}
-    return _ka_ext_missing("_gpu_semi_implicit_mlmg!")
+@noinline function _gpu_compute_cell_eta_level!(
+        ::Any, ::Any, ::Any, ::Int, ::Any,
+    )::Nothing
+    return _ka_ext_missing("_gpu_compute_cell_eta_level!")
 end
 
 @noinline function _gpu_advance_implicit!(

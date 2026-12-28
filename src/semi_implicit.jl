@@ -70,6 +70,9 @@ function _compute_cell_eta_level!(
         eta_mf::AMReX.JlMultiFab, u_mf::AMReX.JlMultiFab,
         grid::FluidGrid, lev::Int, phys::MhdPhysics{Eq},
     ) where {Eq}
+    if grid.is_gpu
+        return _gpu_compute_cell_eta_level!(eta_mf, u_mf, grid, lev, phys)
+    end
     geom = AMReX.geometry(grid, lev)
     active = grid.active_dirs
     inv_dx = AMReX.inv_cell_size(grid, lev)
@@ -334,19 +337,70 @@ function _semi_implicit_gmres!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <
     return (iters = total_iters, converged = all_conv)
 end
 
-function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <: AbstractSingleFluidMhd}
-    if solver.grid.is_gpu
-        return _gpu_semi_implicit_mlmg!(solver, dt)
+# Cell callbacks for `parallel_for_cells!`; `p` must stay isbits to run on the GPU.
+
+@inline function _semi_face_beta_cell!(i, j, k, b_arr, e_arr, p)
+    di, dj, dk = p.shift
+    @inbounds b_arr[i, j, k, 1] = p.half * (e_arr[i - di, j - dj, k - dk, 1] + e_arr[i, j, k, 1])
+    return nothing
+end
+
+@inline function _semi_mlmg_rhs_cell!(i, j, k, r_arr, u_arr, e_arr, p)
+    (; bcomp, active, inv_dx2, dt, half) = p
+    @inbounds begin
+        ec = e_arr[i, j, k, 1]
+        bc_v = u_arr[i, j, k, bcomp]
+        divf = zero(dt)
+        if active[1]
+            ep = half * (ec + e_arr[i + 1, j, k, 1]) * inv_dx2[1]
+            em = half * (ec + e_arr[i - 1, j, k, 1]) * inv_dx2[1]
+            divf += ep * (u_arr[i + 1, j, k, bcomp] - bc_v) - em * (bc_v - u_arr[i - 1, j, k, bcomp])
+        end
+        if active[2]
+            ep = half * (ec + e_arr[i, j + 1, k, 1]) * inv_dx2[2]
+            em = half * (ec + e_arr[i, j - 1, k, 1]) * inv_dx2[2]
+            divf += ep * (u_arr[i, j + 1, k, bcomp] - bc_v) - em * (bc_v - u_arr[i, j - 1, k, bcomp])
+        end
+        if active[3]
+            ep = half * (ec + e_arr[i, j, k + 1, 1]) * inv_dx2[3]
+            em = half * (ec + e_arr[i, j, k - 1, 1]) * inv_dx2[3]
+            divf += ep * (u_arr[i, j, k + 1, bcomp] - bc_v) - em * (bc_v - u_arr[i, j, k - 1, bcomp])
+        end
+        r_arr[i, j, k, 1] = dt * divf
     end
+    return nothing
+end
+
+@inline function _semi_mlmg_ohmic_cell!(i, j, k, u_arr, e_arr, p)
+    (; ibx, ip, active, inv_dx, gm1_dt) = p
+    jx, jy, jz = _centered_curl_b(u_arr, i, j, k, ibx, ibx + 1, ibx + 2, inv_dx, active)
+    j2 = jx * jx + jy * jy + jz * jz
+    @inbounds u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
+    return nothing
+end
+
+@inline function _semi_mlmg_add_db_cell!(i, j, k, u_arr, d_arr, ibx)
+    @inbounds begin
+        u_arr[i, j, k, ibx] += d_arr[i, j, k, 1]
+        u_arr[i, j, k, ibx + 1] += d_arr[i, j, k, 2]
+        u_arr[i, j, k, ibx + 2] += d_arr[i, j, k, 3]
+    end
+    return nothing
+end
+
+function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <: AbstractSingleFluidMhd}
     grid = solver.grid
     nlev = n_levels(grid)
     theta = solver.solver_cfg.semi_impl_coeff
-    tol = solver.solver_cfg.semi_tol
+    FT = AMReX.AMREX_REAL_TYPE
+    half = FT(0.5)
+    tol = FT === Float32 ? max(solver.solver_cfg.semi_tol, 1.0e-5) : solver.solver_cfg.semi_tol
+    abstol = FT === Float32 ? 1.0e-6 : 1.0e-14
     max_iter = solver.solver_cfg.semi_max_iter
     active = grid.active_dirs
     ibx = iBx(Eq)
     ip = iP(Eq)
-    gm1_dt = solver.phys.gamma_m1 * dt
+    gm1_dt = FT(solver.phys.gamma_m1 * dt)
 
     fill_ghost_cells!(solver, solver.time)
 
@@ -368,32 +422,10 @@ function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <:
             bfx = AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 0; dirs = (true, false, false), init_val = 0.0)
             bfy = AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 0; dirs = (false, true, false), init_val = 0.0)
             bfz = AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 0; dirs = (false, false, true), init_val = 0.0)
-            if active[1]
-                AMReX.each_fab(bfx; tiling = false) do mfi, vbx, bx_arr
-                    e_arr = AMReX.array4(eta_mf, mfi)
-                    rx, ry, rz = AMReX.bounds(vbx)
-                    @inbounds for k in rz, j in ry, i in rx
-                        bx_arr[i, j, k, 1] = 0.5 * (e_arr[i - 1, j, k, 1] + e_arr[i, j, k, 1])
-                    end
-                end
-            end
-            if active[2]
-                AMReX.each_fab(bfy; tiling = false) do mfi, vbx, by_arr
-                    e_arr = AMReX.array4(eta_mf, mfi)
-                    rx, ry, rz = AMReX.bounds(vbx)
-                    @inbounds for k in rz, j in ry, i in rx
-                        by_arr[i, j, k, 1] = 0.5 * (e_arr[i, j - 1, k, 1] + e_arr[i, j, k, 1])
-                    end
-                end
-            end
-            if active[3]
-                AMReX.each_fab(bfz; tiling = false) do mfi, vbx, bz_arr
-                    e_arr = AMReX.array4(eta_mf, mfi)
-                    rx, ry, rz = AMReX.bounds(vbx)
-                    @inbounds for k in rz, j in ry, i in rx
-                        bz_arr[i, j, k, 1] = 0.5 * (e_arr[i, j, k - 1, 1] + e_arr[i, j, k, 1])
-                    end
-                end
+            for (d, b_mf) in enumerate((bfx, bfy, bfz))
+                active[d] || continue
+                shift = (Int(d == 1), Int(d == 2), Int(d == 3))
+                parallel_for_cells!(_semi_face_beta_cell!, b_mf, (b_mf, eta_mf), (; shift, half); workgroup = 256)
             end
             push!(beta_faces, (bfx, bfy, bfz))
             push!(sol_mfs, AMReX.checkout_scratch_mf!(pool, grid.amr, lev, 1, 1; init_val = 0.0))
@@ -431,41 +463,14 @@ function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <:
                     eta_mf = eta_mfs[lev + 1]
                     r_mf = rhs_mfs[lev + 1]
                     AMReX.set_val!(sol_mfs[lev + 1], 0.0)
-                    inv_dx = AMReX.inv_cell_size(grid, lev)
-                    inv_dx2 = (
-                        active[1] ? inv_dx[1]^2 : 0.0,
-                        active[2] ? inv_dx[2]^2 : 0.0,
-                        active[3] ? inv_dx[3]^2 : 0.0,
+                    inv_dx = FT.(AMReX.inv_cell_size(grid, lev))
+                    params = (;
+                        bcomp = ibx + c, active, half, dt = FT(dt),
+                        inv_dx2 = ntuple(d -> active[d] ? inv_dx[d]^2 : zero(FT), Val(3)),
                     )
-                    AMReX.each_fab(r_mf; tiling = false) do mfi, vbx, r_arr
-                        u_arr = AMReX.array4(u_mf, mfi)
-                        e_arr = AMReX.array4(eta_mf, mfi)
-                        rx, ry, rz = AMReX.bounds(vbx)
-                        ax1, ax2, ax3 = active
-                        @inbounds for k in rz, j in ry, i in rx
-                            ec = e_arr[i, j, k, 1]
-                            bc_v = u_arr[i, j, k, ibx + c]
-                            divf = 0.0
-                            if ax1
-                                ep = 0.5 * (ec + e_arr[i + 1, j, k, 1]) * inv_dx2[1]
-                                em = 0.5 * (ec + e_arr[i - 1, j, k, 1]) * inv_dx2[1]
-                                divf += ep * (u_arr[i + 1, j, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i - 1, j, k, ibx + c])
-                            end
-                            if ax2
-                                ep = 0.5 * (ec + e_arr[i, j + 1, k, 1]) * inv_dx2[2]
-                                em = 0.5 * (ec + e_arr[i, j - 1, k, 1]) * inv_dx2[2]
-                                divf += ep * (u_arr[i, j + 1, k, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j - 1, k, ibx + c])
-                            end
-                            if ax3
-                                ep = 0.5 * (ec + e_arr[i, j, k + 1, 1]) * inv_dx2[3]
-                                em = 0.5 * (ec + e_arr[i, j, k - 1, 1]) * inv_dx2[3]
-                                divf += ep * (u_arr[i, j, k + 1, ibx + c] - bc_v) - em * (bc_v - u_arr[i, j, k - 1, ibx + c])
-                            end
-                            r_arr[i, j, k, 1] = dt * divf
-                        end
-                    end
+                    parallel_for_cells!(_semi_mlmg_rhs_cell!, r_mf, (r_mf, u_mf, eta_mf), params; workgroup = 256)
                 end
-                res_norm = AMReX.solve!(mlmg, sol_mfs, rhs_mfs; reltol = tol, abstol = 1.0e-14)
+                res_norm = AMReX.solve!(mlmg, sol_mfs, rhs_mfs; reltol = tol, abstol = abstol)
                 all_conv &= isfinite(res_norm)
                 for lev in 0:(nlev - 1)
                     AMReX.copy_from!(db_mfs[lev + 1], sol_mfs[lev + 1], 0, c, 1, 0)
@@ -477,25 +482,15 @@ function _semi_implicit_mlmg!(solver::FluidSolver{Eq}, dt::Float64) where {Eq <:
             u_mf = solver.state_new[lev + 1]
             eta_mf = eta_mfs[lev + 1]
             db_mf = db_mfs[lev + 1]
-            inv_dx = AMReX.inv_cell_size(grid, lev)
-            AMReX.each_fab(u_mf; tiling = false) do mfi, vbx, u_arr
-                e_arr = AMReX.array4(eta_mf, mfi)
-                d_arr = AMReX.array4(db_mf, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                # Pass 1: Ohmic heating from B^n before updating B
-                @inbounds for k in rz, j in ry, i in rx
-                    jx, jy, jz = _centered_curl_b(u_arr, i, j, k, ibx, ibx + 1, ibx + 2, inv_dx, active)
-                    j2 = jx * jx + jy * jy + jz * jz
-                    u_arr[i, j, k, ip] += gm1_dt * e_arr[i, j, k, 1] * j2
-                end
-                # Pass 2: Apply ΔB₁
-                @inbounds for k in rz, j in ry, i in rx
-                    u_arr[i, j, k, ibx] += d_arr[i, j, k, 1]
-                    u_arr[i, j, k, ibx + 1] += d_arr[i, j, k, 2]
-                    u_arr[i, j, k, ibx + 2] += d_arr[i, j, k, 3]
-                end
-            end
+            inv_dx = FT.(AMReX.inv_cell_size(grid, lev))
+            # Ohmic heating needs B^n over the whole stencil, so it runs before ΔB₁ is added.
+            parallel_for_cells!(
+                _semi_mlmg_ohmic_cell!, u_mf, (u_mf, eta_mf),
+                (; ibx, ip, active, inv_dx, gm1_dt); workgroup = 256,
+            )
+            parallel_for_cells!(_semi_mlmg_add_db_cell!, u_mf, (u_mf, db_mf), ibx; workgroup = 256)
         end
+        grid.is_gpu && AMReX.sync_julia_stream!()
     finally
         for i in eachindex(eta_mfs)
             AMReX.release_scratch_mf!(pool, eta_mfs[i], i - 1, 1, 1)

@@ -15,7 +15,8 @@ using LinearAlgebra: LinearAlgebra, I, issuccess, lu, mul!, norm
 using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractTimedObject, AbstractUnitSystem,
     Bit, BoxShape, LingXiaoBase, MhdUnits, NormalizedUnits, PlanetaryMhdUnits, QUANTITY_KINDS,
     ShellShape, SphereShape, cell_volume, contains_point, inv_cell_volume,
-    mark_region_bits!, register_refine_shape!, step!, to_code, to_physical, with_amrex_stream
+    mark_region_bits!, parallel_for_cells!, register_refine_shape!, step!, to_code,
+    to_physical, with_amrex_stream
 import LingXiaoBase: extract_pic_coupling_state!, inject_pic_feedback!, is_fake_1d, is_fake_2d,
     mark_pic_region!, mark_refined_cells!, reallocate_fields!, rebuild_status_masks!,
     update_cell_status!
