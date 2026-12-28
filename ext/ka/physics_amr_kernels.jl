@@ -252,56 +252,51 @@ end
         j = Int(ue.valid_lo[2]) + ty - 1
         k = Int(ue.valid_lo[3]) + tz - 1
 
-        if has_body
-            cs_arr = @inbounds cs_entries[fab_idx].arr
-            if Bit.is_body(@inbounds cs_arr[i, j, k, 1])
-                return nothing
+        if !(has_body && Bit.is_body(@inbounds cs_entries[fab_idx].arr[i, j, k, 1]))
+            arr = ue.arr
+            half = FT(0.5)
+            z0 = zero(FT)
+            tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
+            jx, jy, jz = LF._centered_curl_b(arr, i, j, k, LF.iBx(Eq), LF.iBy(Eq), LF.iBz(Eq), inv_dx, active)
+
+            rho_q_ion = z0
+            j_ion_x = z0; j_ion_y = z0; j_ion_z = z0
+            @inbounds for f in 1:NF
+                f == electron_fluid && continue
+                qm_f = q_over_m[f]
+                rho_q_ion += qm_f * arr[i, j, k, LF.iFluidRho(Eq, f)]
+                j_ion_x += qm_f * arr[i, j, k, LF.iFluidMx(Eq, f)]
+                j_ion_y += qm_f * arr[i, j, k, LF.iFluidMy(Eq, f)]
+                j_ion_z += qm_f * arr[i, j, k, LF.iFluidMz(Eq, f)]
             end
-        end
+            inv_rq = one(FT) / max(tiny, rho_q_ion)
+            ue_x = (j_ion_x - jx) * inv_rq
+            ue_y = (j_ion_y - jy) * inv_rq
+            ue_z = (j_ion_z - jz) * inv_rq
 
-        arr = ue.arr
-        half = FT(0.5)
-        z0 = zero(FT)
-        tiny = FT === Float64 ? 1.0e-30 : FT(1.0e-20)
-        jx, jy, jz = LF._centered_curl_b(arr, i, j, k, LF.iBx(Eq), LF.iBy(Eq), LF.iBz(Eq), inv_dx, active)
-
-        rho_q_ion = z0
-        j_ion_x = z0; j_ion_y = z0; j_ion_z = z0
-        @inbounds for f in 1:NF
-            f == electron_fluid && continue
-            qm_f = q_over_m[f]
-            rho_q_ion += qm_f * arr[i, j, k, LF.iFluidRho(Eq, f)]
-            j_ion_x += qm_f * arr[i, j, k, LF.iFluidMx(Eq, f)]
-            j_ion_y += qm_f * arr[i, j, k, LF.iFluidMy(Eq, f)]
-            j_ion_z += qm_f * arr[i, j, k, LF.iFluidMz(Eq, f)]
-        end
-        inv_rq = one(FT) / max(tiny, rho_q_ion)
-        ue_x = (j_ion_x - jx) * inv_rq
-        ue_y = (j_ion_y - jy) * inv_rq
-        ue_z = (j_ion_z - jz) * inv_rq
-
-        rho_e = max(rho_floor, -rho_q_ion / qm_e)
-        @inbounds begin
-            arr[i, j, k, LF.iFluidRho(Eq, electron_fluid)] = rho_e
-            arr[i, j, k, LF.iFluidMx(Eq, electron_fluid)] = rho_e * ue_x
-            arr[i, j, k, LF.iFluidMy(Eq, electron_fluid)] = rho_e * ue_y
-            arr[i, j, k, LF.iFluidMz(Eq, electron_fluid)] = rho_e * ue_z
-            if correct_efield
-                b0 = if b0_entries !== nothing
-                    b0_arr = b0_entries[fab_idx].arr
-                    (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])
-                elseif LF.has_b0(phys)
-                    xc, yc, zc = LF.cell_center(plo, dx, i, j, k)
-                    LF.eval_b0(phys, xc, yc, zc)
-                else
-                    (z0, z0, z0)
+            rho_e = max(rho_floor, -rho_q_ion / qm_e)
+            @inbounds begin
+                arr[i, j, k, LF.iFluidRho(Eq, electron_fluid)] = rho_e
+                arr[i, j, k, LF.iFluidMx(Eq, electron_fluid)] = rho_e * ue_x
+                arr[i, j, k, LF.iFluidMy(Eq, electron_fluid)] = rho_e * ue_y
+                arr[i, j, k, LF.iFluidMz(Eq, electron_fluid)] = rho_e * ue_z
+                if correct_efield
+                    b0 = if b0_entries !== nothing
+                        b0_arr = b0_entries[fab_idx].arr
+                        (b0_arr[i, j, k, 1], b0_arr[i, j, k, 2], b0_arr[i, j, k, 3])
+                    elseif LF.has_b0(phys)
+                        xc, yc, zc = LF.cell_center(plo, dx, i, j, k)
+                        LF.eval_b0(phys, xc, yc, zc)
+                    else
+                        (z0, z0, z0)
+                    end
+                    bx = arr[i, j, k, LF.iBx(Eq)] + b0[1]
+                    by = arr[i, j, k, LF.iBy(Eq)] + b0[2]
+                    bz = arr[i, j, k, LF.iBz(Eq)] + b0[3]
+                    arr[i, j, k, LF.iEx(Eq)] = -(ue_y * bz - ue_z * by)
+                    arr[i, j, k, LF.iEy(Eq)] = -(ue_z * bx - ue_x * bz)
+                    arr[i, j, k, LF.iEz(Eq)] = -(ue_x * by - ue_y * bx)
                 end
-                bx = arr[i, j, k, LF.iBx(Eq)] + b0[1]
-                by = arr[i, j, k, LF.iBy(Eq)] + b0[2]
-                bz = arr[i, j, k, LF.iBz(Eq)] + b0[3]
-                arr[i, j, k, LF.iEx(Eq)] = -(ue_y * bz - ue_z * by)
-                arr[i, j, k, LF.iEy(Eq)] = -(ue_z * bx - ue_x * bz)
-                arr[i, j, k, LF.iEz(Eq)] = -(ue_x * by - ue_y * bx)
             end
         end
     end
