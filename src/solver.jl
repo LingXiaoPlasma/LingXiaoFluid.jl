@@ -337,6 +337,11 @@ function fill_ghost_cells_level!(solver::FluidSolver{Eq}, lev::Int, time::Float6
             time, solver.vary_bc_fn, solver.solver_cfg.use_threading, solver._tile_buf,
         )
     end
+    _fill_body_cells_level!(solver, mf, lev)
+    return nothing
+end
+
+function _fill_body_cells_level!(solver::FluidSolver, mf, lev::Int)
     if solver.ionosphere === nothing || !solver.ionosphere.active
         apply_body_bc!(
             mf, solver.grid, lev, solver.phys;
@@ -1384,11 +1389,16 @@ SSP-RK2/3) or Berger-Oliger level subcycling (`solver_cfg.use_subcycling == true
 """
 function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
     @timeit solver.timer "advance!" begin
-        if solver.solver_cfg.use_implicit
-            _cold_call(advance_implicit!, solver, dt)
-            return solver
-        end
         _with_gpu_stream(solver.grid; sync_on_exit = false) do
+            if solver.ionosphere !== nothing
+                _cold_call(_update_ionosphere_hook!, solver)
+            end
+
+            if solver.solver_cfg.use_implicit
+                _cold_call(advance_implicit!, solver, dt)
+                return nothing
+            end
+
             if solver.solver_cfg.use_subcycling && n_levels(solver.grid) > 1
                 _cold_call(advance_subcycled!, solver, 0, solver.time, dt)
                 after_step!(solver, dt)
@@ -1397,10 +1407,6 @@ function advance!(solver::FluidSolver{Eq}, dt::Float64) where {Eq}
                 end
                 solver.step += 1
                 return nothing
-            end
-
-            if solver.ionosphere !== nothing
-                _cold_call(_update_ionosphere_hook!, solver)
             end
 
             nlev = n_levels(solver.grid)
